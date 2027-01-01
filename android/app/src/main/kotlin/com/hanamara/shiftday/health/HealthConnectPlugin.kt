@@ -102,7 +102,7 @@ class HealthConnectPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun requestPermissions(call: PluginCall) {
+    override fun requestPermissions(call: PluginCall) {
         val ctx = context
         val sdkStatus = try {
             HealthConnectClient.getSdkStatus(ctx)
