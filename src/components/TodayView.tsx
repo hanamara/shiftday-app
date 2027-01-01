@@ -3,24 +3,26 @@ import {
   AlarmClock,
   AlertTriangle,
   BedDouble,
+  Briefcase,
+  CheckCircle2,
   Clock,
   Coffee,
+  Edit3,
   Flame,
   Moon,
   Plus,
   Sparkles,
+  Star,
   Sun,
   Utensils,
   Wallet,
-  Briefcase,
-  CheckCircle2,
-  Edit3,
 } from 'lucide-react';
 import type {
   Alarm,
   DayCycle,
   MealLog,
   MealSlot,
+  PersonalEvent,
   RecurringShiftRule,
   TabKey,
   UserSettings,
@@ -28,10 +30,12 @@ import type {
   Workplace,
 } from '../types';
 import {
+  addMinutes,
   buildMealSchedule,
   computeNextShiftSleepAdvice,
   computeRhythmSnapshot,
   computeSleepCycleOptions,
+  computeUpcomingEventAdvice,
   formatDurationMinutes,
   formatTime,
   formatTimeWithDayHint,
@@ -45,6 +49,7 @@ interface TodayViewProps {
   shifts: WorkShift[];
   recurringRules: RecurringShiftRule[];
   workplaces: Workplace[];
+  personalEvents: PersonalEvent[];
   mealLogs: MealLog[];
   settings: UserSettings;
   onStartNewDay: (wakeDate?: Date) => void;
@@ -55,12 +60,19 @@ interface TodayViewProps {
   onNavigateTab: (tab: TabKey, presetSlot?: MealSlot) => void;
 }
 
+function toDatetimeLocalValue(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export const TodayView: React.FC<TodayViewProps> = ({
   now,
   activeCycle,
   shifts,
   recurringRules,
   workplaces,
+  personalEvents,
   mealLogs,
   settings,
   onStartNewDay,
@@ -71,7 +83,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onNavigateTab,
 }) => {
   const [editingWake, setEditingWake] = useState(false);
-  const [wakeInput, setWakeInput] = useState('');
+  const [wakeInput, setWakeInput] = useState(() => toDatetimeLocalValue(now));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -96,8 +108,13 @@ export const TodayView: React.FC<TodayViewProps> = ({
   );
 
   const sleepAdvice = useMemo(
-    () => computeNextShiftSleepAdvice(windowShifts, workplaces, settings, now),
-    [windowShifts, workplaces, settings, now]
+    () => computeNextShiftSleepAdvice(windowShifts, workplaces, settings, now, activeCycle),
+    [windowShifts, workplaces, settings, now, activeCycle]
+  );
+
+  const upcomingEventAdvice = useMemo(
+    () => computeUpcomingEventAdvice(personalEvents, settings, now, activeCycle),
+    [personalEvents, settings, now, activeCycle]
   );
 
   const sleepCycleOptions = useMemo(
@@ -135,22 +152,29 @@ export const TodayView: React.FC<TodayViewProps> = ({
   }, [isSleeping, activeCycle?.sleepStartAt, now]);
 
   const openWakeEditor = () => {
-    if (!activeCycle) return;
-    const d = new Date(activeCycle.wakeUpAt);
-    const localIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-      d.getDate()
-    ).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    setWakeInput(localIso);
+    const base = activeCycle ? new Date(activeCycle.wakeUpAt) : now;
+    setWakeInput(toDatetimeLocalValue(base));
     setEditingWake(true);
+  };
+
+  const shiftWakeInputMinutes = (deltaMin: number) => {
+    const base = wakeInput ? new Date(wakeInput) : now;
+    const valid = Number.isNaN(base.getTime()) ? now : base;
+    setWakeInput(toDatetimeLocalValue(addMinutes(valid, deltaMin)));
   };
 
   const saveWakeEdit = () => {
     if (!wakeInput) return;
     const parsed = new Date(wakeInput);
     if (!Number.isNaN(parsed.getTime())) {
-      onAdjustWakeTime(parsed.toISOString());
+      if (activeCycle) {
+        onAdjustWakeTime(parsed.toISOString());
+        showToast(`기상 시각을 ${formatTime(parsed)}로 수정했습니다.`);
+      } else {
+        onStartNewDay(parsed);
+        showToast(`${formatTime(parsed)} 기상 기준으로 오늘 하루가 시작되었습니다!`);
+      }
       setEditingWake(false);
-      showToast('기상 시각이 수정되어 식사·수면 시간표가 재계산되었습니다.');
     }
   };
 
@@ -174,10 +198,63 @@ export const TodayView: React.FC<TodayViewProps> = ({
     showToast(`${timeStr} 삼각형 세기 기상 알람이 등록되었습니다.`);
   };
 
+  const renderWakeEditorBox = () => (
+    <div className="mt-3 rounded-2xl bg-slate-950/90 p-3 border border-indigo-500/40 space-y-2.5 text-left">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-bold text-indigo-300">🕒 내 생체리듬 기상 시각 직접 지정</span>
+        <button
+          onClick={() => setWakeInput(toDatetimeLocalValue(new Date()))}
+          className="text-[11px] text-amber-300 hover:underline"
+        >
+          현재 시각으로
+        </button>
+      </div>
+      <input
+        type="datetime-local"
+        value={wakeInput}
+        onChange={(e) => setWakeInput(e.target.value)}
+        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-indigo-400"
+      />
+      <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+        {[
+          { label: '-2시간', delta: -120 },
+          { label: '-30분', delta: -30 },
+          { label: '+30분', delta: 30 },
+          { label: '+1시간', delta: 60 },
+        ].map((btn) => (
+          <button
+            key={btn.label}
+            type="button"
+            onClick={() => shiftWakeInputMinutes(btn.delta)}
+            className="rounded-lg bg-slate-800 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+          >
+            {btn.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => setEditingWake(false)}
+          className="rounded-xl bg-slate-800 px-3.5 py-2 text-xs text-slate-300"
+        >
+          취소
+        </button>
+        <button
+          type="button"
+          onClick={saveWakeEdit}
+          className="flex-1 rounded-xl bg-indigo-600 py-2 text-xs font-bold text-white hover:bg-indigo-500"
+        >
+          이 기상 시각으로 적용
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-4 pb-6">
       {toastMsg && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 rounded-full bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-lg shadow-indigo-950/40 animate-pulse">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 rounded-full bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-lg">
           {toastMsg}
         </div>
       )}
@@ -190,17 +267,26 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </div>
           <h2 className="text-xl font-bold text-white">지금 막 일어나셨나요?</h2>
           <p className="mt-1.5 text-sm text-slate-300">
-            기상 버튼을 누르면 지금 이 순간부터 <strong className="text-amber-300">나만의 낮</strong>이 시작됩니다.
+            기상 시각을 정하면 그때부터 <strong className="text-amber-300">나만의 낮(T₀)</strong>이 시작됩니다.
           </p>
-          <button
-            onClick={() => {
-              onStartNewDay(new Date());
-              showToast('오늘 하루가 시작되었습니다! 식사·수면 시간표가 준비됐어요.');
-            }}
-            className="mt-5 w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 py-3.5 text-base font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:brightness-110 active:scale-[0.99] transition"
-          >
-            ☀️ 기상 완료 · 오늘 하루 시작하기
-          </button>
+          <div className="mt-5 space-y-2">
+            <button
+              onClick={() => {
+                onStartNewDay(new Date());
+                showToast('오늘 하루가 시작되었습니다!');
+              }}
+              className="w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg"
+            >
+              ☀️ 지금 시각으로 하루 시작하기
+            </button>
+            <button
+              onClick={openWakeEditor}
+              className="w-full rounded-2xl border border-indigo-400/40 bg-indigo-500/15 py-2.5 text-xs font-bold text-indigo-200 hover:bg-indigo-500/25"
+            >
+              🕒 기상 시각 직접 입력해서 시작
+            </button>
+          </div>
+          {editingWake && renderWakeEditorBox()}
         </section>
       ) : isSleeping ? (
         <section className="rounded-3xl bg-gradient-to-br from-indigo-950 via-slate-900 to-purple-950/70 border border-indigo-400/30 p-5 shadow-xl">
@@ -234,13 +320,13 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 onStartNewDay(new Date());
                 showToast('좋은 하루 시작! 새로운 기상 기준 시간표가 생성됐어요.');
               }}
-              className="flex-1 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg hover:brightness-105 active:scale-[0.99] transition"
+              className="flex-1 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg"
             >
               ☀️ 기상 완료 · 새 하루 시작
             </button>
             <button
               onClick={onCancelSleep}
-              className="rounded-2xl border border-slate-700 bg-slate-800/70 px-4 py-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              className="rounded-2xl border border-slate-700 bg-slate-800/70 px-4 py-3.5 text-xs font-medium text-slate-300"
             >
               취침 취소
             </button>
@@ -248,7 +334,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </section>
       ) : (
         rhythm && (
-          <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/70 to-slate-900 dark:from-slate-900 dark:via-indigo-950/70 dark:to-slate-900 border border-indigo-500/25 p-5 shadow-xl text-slate-100">
+          <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/70 to-slate-900 border border-indigo-500/25 p-5 shadow-xl text-slate-100">
             <div className="flex items-center justify-between gap-2">
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
@@ -264,36 +350,14 @@ export const TodayView: React.FC<TodayViewProps> = ({
               </span>
               <button
                 onClick={openWakeEditor}
-                className="inline-flex items-center gap-1 rounded-full bg-slate-800/80 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700 transition"
-                title="기상 시각 수정"
+                className="inline-flex items-center gap-1 rounded-full bg-indigo-500/25 border border-indigo-400/40 px-3 py-1 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/40 transition"
               >
                 <Edit3 className="h-3 w-3" />
-                기상 {formatTime(activeCycle.wakeUpAt)}
+                기상 {formatTime(activeCycle.wakeUpAt)} 수정
               </button>
             </div>
 
-            {editingWake && (
-              <div className="mt-3 flex items-center gap-2 rounded-2xl bg-slate-950/80 p-2.5 border border-slate-700">
-                <input
-                  type="datetime-local"
-                  value={wakeInput}
-                  onChange={(e) => setWakeInput(e.target.value)}
-                  className="flex-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-white outline-none focus:ring-1 focus:ring-indigo-400"
-                />
-                <button
-                  onClick={saveWakeEdit}
-                  className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white"
-                >
-                  저장
-                </button>
-                <button
-                  onClick={() => setEditingWake(false)}
-                  className="rounded-lg bg-slate-700 px-2.5 py-1.5 text-xs text-slate-300"
-                >
-                  취소
-                </button>
-              </div>
-            )}
+            {editingWake && renderWakeEditorBox()}
 
             <div className="mt-4 grid grid-cols-2 gap-3">
               <div>
@@ -318,7 +382,6 @@ export const TodayView: React.FC<TodayViewProps> = ({
               </div>
             </div>
 
-            {/* Awake Progress Bar */}
             <div className="mt-4">
               <div className="flex justify-between text-[11px] text-slate-400 mb-1">
                 <span>기상 T₀</span>
@@ -337,65 +400,88 @@ export const TodayView: React.FC<TodayViewProps> = ({
               </div>
             </div>
 
-            {/* Quick Day Actions */}
-            <div className="mt-4 grid grid-cols-2 gap-2.5">
+            <div className="mt-4 grid grid-cols-3 gap-2">
               <button
                 onClick={() => {
                   onStartSleep(new Date());
-                  showToast('수면 모드로 전환했습니다. 푹 주무세요!');
+                  showToast('수면 모드로 전환했습니다.');
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 py-2.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/30 transition"
+                className="flex items-center justify-center gap-1 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 py-2.5 text-[11px] font-semibold text-indigo-200"
               >
-                <BedDouble className="h-4 w-4" /> 지금 수면 시작
+                <BedDouble className="h-3.5 w-3.5" /> 수면 시작
+              </button>
+              <button
+                onClick={openWakeEditor}
+                className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 text-[11px] font-semibold text-slate-200"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-indigo-300" /> 기상 수정
               </button>
               <button
                 onClick={() => {
                   onStartNewDay(new Date());
                   showToast('새 기상 시각으로 하루를 다시 시작했습니다.');
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition"
+                className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 text-[11px] font-semibold text-slate-200"
               >
-                <Sun className="h-4 w-4 text-amber-400" /> 새로 기상 시작
+                <Sun className="h-3.5 w-3.5 text-amber-400" /> 새 하루
               </button>
             </div>
           </section>
         )
       )}
 
-      {/* Next Part-time Shift Reverse Sleep Advice */}
+      {/* Next Part-time Shift: Bio-rhythm Days Ahead + Sleep Overlap DANGER Alert! */}
       {sleepAdvice && (
         <section
-          className={`rounded-2xl border p-4 ${
-            sleepAdvice.urgency === 'urgent'
+          className={`rounded-2xl border p-4 space-y-2.5 ${
+            sleepAdvice.sleepOverlapDanger
+              ? 'bg-rose-950/60 border-rose-500/70 shadow-lg shadow-rose-950/40'
+              : sleepAdvice.urgency === 'urgent'
               ? 'bg-rose-950/40 border-rose-500/40'
               : sleepAdvice.urgency === 'soon'
               ? 'bg-amber-950/35 border-amber-500/40'
-              : 'bg-slate-900/80 dark:bg-slate-900/80 border-slate-800'
+              : 'bg-slate-900/80 border-slate-800'
           }`}
         >
+          {/* Bio-Rhythm Distance Badge */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
+                sleepAdvice.sleepOverlapDanger
+                  ? 'bg-rose-500 text-white animate-pulse'
+                  : 'bg-indigo-500/20 text-indigo-200'
+              }`}
+            >
+              {sleepAdvice.sleepOverlapDanger && <AlertTriangle className="h-3.5 w-3.5" />}
+              {sleepAdvice.bioDaysLabel}
+            </span>
+            <span className="text-[11px] text-slate-400">
+              실제 출근까지 {formatDurationMinutes(Math.round(sleepAdvice.hoursUntilShift * 60))}
+            </span>
+          </div>
+
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-start gap-2">
               <span
-                className="h-2.5 w-2.5 rounded-full shrink-0"
+                className="mt-1 h-2.5 w-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: sleepAdvice.workplace.color }}
               />
               <div>
                 <p className="text-xs font-bold text-slate-100">
                   다음 알바: {sleepAdvice.workplace.name} ({formatTimeWithDayHint(sleepAdvice.shift.startAt, now.toISOString())} 출근)
                 </p>
-                <p className="text-[11px] text-slate-400 mt-0.5">{sleepAdvice.message}</p>
+                <p
+                  className={`text-[11px] mt-1 leading-relaxed ${
+                    sleepAdvice.sleepOverlapDanger ? 'font-bold text-rose-200' : 'text-slate-400'
+                  }`}
+                >
+                  {sleepAdvice.message}
+                </p>
               </div>
             </div>
-            {sleepAdvice.urgency !== 'ok' && (
-              <AlertTriangle
-                className={`h-4 w-4 shrink-0 ${
-                  sleepAdvice.urgency === 'urgent' ? 'text-rose-400' : 'text-amber-400'
-                }`}
-              />
-            )}
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/60 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/65 px-3 py-2 text-xs">
             <div className="flex gap-3 text-slate-300">
               <span>
                 권장 취침 <strong className="text-indigo-300">{formatTime(sleepAdvice.recommendedBedAt)}</strong>
@@ -412,11 +498,61 @@ export const TodayView: React.FC<TodayViewProps> = ({
                   sleepAdvice.shift.id
                 )
               }
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/30 transition"
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/30"
             >
               <AlarmClock className="h-3.5 w-3.5" /> 역산 알람 등록
             </button>
           </div>
+        </section>
+      )}
+
+      {/* Next Important Personal Event Card (with Sleep Overlap Danger!) */}
+      {upcomingEventAdvice && (
+        <section
+          className={`rounded-2xl border p-4 ${
+            upcomingEventAdvice.sleepOverlapDanger
+              ? 'bg-rose-950/50 border-rose-500/60'
+              : 'bg-slate-900/80 border-amber-500/30'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Star className="h-4 w-4 text-amber-400 shrink-0 fill-amber-400" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white truncate">
+                  중요 일정: {upcomingEventAdvice.event.title}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {formatTimeWithDayHint(upcomingEventAdvice.event.startAt, now.toISOString())} ·{' '}
+                  <span
+                    className={
+                      upcomingEventAdvice.sleepOverlapDanger
+                        ? 'font-bold text-rose-300'
+                        : 'text-amber-300 font-semibold'
+                    }
+                  >
+                    {upcomingEventAdvice.bioDaysLabel}
+                  </span>
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() =>
+                createQuickAlarm(
+                  upcomingEventAdvice.recommendedWakeAt,
+                  `${upcomingEventAdvice.event.title} 준비 기상`
+                )
+              }
+              className="shrink-0 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-bold text-amber-300"
+            >
+              알람 등록
+            </button>
+          </div>
+          {upcomingEventAdvice.sleepOverlapDanger && (
+            <p className="mt-2 rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200">
+              🚨 현재 예상 취침 시간과 {formatDurationMinutes(upcomingEventAdvice.overlapMinutes)} 겹칩니다! 취침 시간을 앞당기세요.
+            </p>
+          )}
         </section>
       )}
 
@@ -481,10 +617,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               const slotKcal = slotLogs.reduce((s, m) => s + m.calories, 0);
               const isPast = new Date(item.recommendedAt).getTime() <= now.getTime();
               return (
-                <div
-                  key={item.slot}
-                  className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3"
-                >
+                <div key={item.slot} className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <div
@@ -523,7 +656,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
                     <button
                       onClick={() => onNavigateTab('meals', item.slot)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-indigo-600 transition"
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-indigo-600"
                     >
                       <Plus className="h-3 w-3" /> 기록
                     </button>
@@ -539,7 +672,6 @@ export const TodayView: React.FC<TodayViewProps> = ({
               );
             })}
 
-            {/* Caffeine & Sleep Cutoffs */}
             <div className="grid grid-cols-2 gap-2 pt-1">
               <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-2.5 flex items-center gap-2">
                 <Coffee className="h-4 w-4 text-amber-400 shrink-0" />

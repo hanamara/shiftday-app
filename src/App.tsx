@@ -25,6 +25,11 @@ import { SettingsStatsView } from './components/SettingsStatsView';
 import { AlarmRingingModal } from './components/AlarmRingingModal';
 import { UpdateModal } from './components/UpdateModal';
 import { checkForAppUpdate, type UpdateCheckResult } from './utils/appUpdater';
+import {
+  consumePendingIncomingSchedule,
+  listenIncomingSchedule,
+  type IncomingSchedulePayload,
+} from './utils/incomingSchedule';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.FC<{ className?: string }> }> = [
   { key: 'today', label: '오늘', icon: Sun },
@@ -44,6 +49,27 @@ export function App() {
   const [ringingAlarm, setRingingAlarm] = useState<Alarm | null>(null);
   const [ringingIsTest, setRingingIsTest] = useState(false);
   const [updateModalInfo, setUpdateModalInfo] = useState<UpdateCheckResult | null>(null);
+  const [incomingSchedule, setIncomingSchedule] = useState<IncomingSchedulePayload | null>(null);
+
+  // Listen for shared schedules / deep links from the installed Gemini app
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    const handleIncoming = (payload: IncomingSchedulePayload) => {
+      if (payload && payload.kind) {
+        setIncomingSchedule(payload);
+        setActiveTab('work');
+      }
+    };
+    void consumePendingIncomingSchedule().then((p) => {
+      if (p) handleIncoming(p);
+    });
+    void listenIncomingSchedule(handleIncoming).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, []);
 
   // Automatic update check on app launch (Android native)
   useEffect(() => {
@@ -254,6 +280,7 @@ export function App() {
               shifts={state.shifts}
               recurringRules={state.recurringRules}
               workplaces={state.workplaces}
+              personalEvents={state.personalEvents}
               mealLogs={state.mealLogs}
               settings={state.settings}
               onStartNewDay={store.startNewDay}
@@ -271,6 +298,9 @@ export function App() {
               workplaces={state.workplaces}
               recurringRules={state.recurringRules}
               shifts={state.shifts}
+              personalEvents={state.personalEvents}
+              incomingSchedulePayload={incomingSchedule}
+              onConsumeIncomingSchedule={() => setIncomingSchedule(null)}
               onAddWorkplace={store.addWorkplace}
               onUpdateWorkplace={store.updateWorkplace}
               onDeleteWorkplace={store.deleteWorkplace}
@@ -281,6 +311,9 @@ export function App() {
               onUpdateShift={store.updateShift}
               onOverrideRecurringShift={store.overrideRecurringShift}
               onDeleteShift={store.deleteShift}
+              onAddPersonalEvent={store.addPersonalEvent}
+              onUpdatePersonalEvent={store.updatePersonalEvent}
+              onDeletePersonalEvent={store.deletePersonalEvent}
             />
           )}
 

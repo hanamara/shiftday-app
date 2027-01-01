@@ -5,6 +5,7 @@ import type {
   DayCycle,
   FoodItem,
   MealLog,
+  PersonalEvent,
   Recipe,
   RecurringShiftRule,
   ShiftStatus,
@@ -225,6 +226,7 @@ export function createSampleState(now: Date = new Date()): AppState {
     workplaces: [wpNight, wpCafe],
     recurringRules,
     shifts: [],
+    personalEvents: [],
     mealLogs,
     favoriteFoods: [],
     customFoods: [],
@@ -242,6 +244,7 @@ export function createEmptyState(): AppState {
     workplaces: [],
     recurringRules: [],
     shifts: [],
+    personalEvents: [],
     mealLogs: [],
     favoriteFoods: [],
     customFoods: [],
@@ -311,6 +314,7 @@ function loadState(): AppState {
       workplaces: Array.isArray(parsed.workplaces) ? parsed.workplaces.map(migrateWorkplace) : [],
       recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
       shifts: Array.isArray(parsed.shifts) ? parsed.shifts : [],
+      personalEvents: Array.isArray(parsed.personalEvents) ? parsed.personalEvents : [],
       mealLogs: Array.isArray(parsed.mealLogs) ? parsed.mealLogs : [],
       favoriteFoods: Array.isArray(parsed.favoriteFoods) ? parsed.favoriteFoods : [],
       customFoods: Array.isArray(parsed.customFoods) ? parsed.customFoods : [],
@@ -568,6 +572,27 @@ export function useAppStore() {
     }));
   }, []);
 
+  // Personal Important Events
+  const addPersonalEvent = useCallback((ev: Omit<PersonalEvent, 'id'>) => {
+    const created: PersonalEvent = { ...ev, id: generateId('ev') };
+    setState((prev) => ({ ...prev, personalEvents: [...prev.personalEvents, created] }));
+    return created;
+  }, []);
+
+  const updatePersonalEvent = useCallback((id: string, patch: Partial<PersonalEvent>) => {
+    setState((prev) => ({
+      ...prev,
+      personalEvents: prev.personalEvents.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+    }));
+  }, []);
+
+  const deletePersonalEvent = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      personalEvents: prev.personalEvents.filter((e) => e.id !== id),
+    }));
+  }, []);
+
   // Meals, Foods & Recipes
   const addMealLog = useCallback((log: Omit<MealLog, 'id'>) => {
     const created: MealLog = { ...log, id: generateId('meal') };
@@ -754,6 +779,9 @@ export function useAppStore() {
     updateShift,
     overrideRecurringShift,
     deleteShift,
+    addPersonalEvent,
+    updatePersonalEvent,
+    deletePersonalEvent,
     addMealLog,
     deleteMealLog,
     toggleFavoriteFood,

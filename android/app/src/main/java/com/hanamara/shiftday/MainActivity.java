@@ -1,9 +1,11 @@
 package com.hanamara.shiftday;
 
+import android.content.Intent;
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
 import com.hanamara.shiftday.alarm.ShiftAlarmPlugin;
+import com.hanamara.shiftday.intent.IncomingSchedulePlugin;
 import com.hanamara.shiftday.ocr.NutritionOcrPlugin;
 import com.hanamara.shiftday.updater.AppUpdaterPlugin;
 
@@ -14,7 +16,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShiftAlarmPlugin.class);
         registerPlugin(AppUpdaterPlugin.class);
         registerPlugin(NutritionOcrPlugin.class);
+        registerPlugin(IncomingSchedulePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        IncomingSchedulePlugin.captureIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        IncomingSchedulePlugin.captureIntent(intent);
     }
 }

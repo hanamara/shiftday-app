@@ -1,25 +1,32 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   Calendar as CalendarIcon,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
+  Copy,
   Edit2,
+  ExternalLink,
   Moon,
   Plus,
   Repeat,
   ShieldCheck,
+  Sparkles,
+  Star,
   Trash2,
   Wallet,
   X,
 } from 'lucide-react';
 import type {
   EmployeeScale,
+  EventCategory,
   InsuranceOptions,
+  PersonalEvent,
   RecurringShiftRule,
   ShiftStatus,
   TaxType,
@@ -34,12 +41,21 @@ import {
   formatKRW,
 } from '../utils/payroll';
 import { formatTime, toLocalDateKey } from '../utils/rhythm';
+import {
+  GEMINI_PROMPT_TEMPLATE,
+  parseSharedScheduleText,
+  type ParsedImportedEvent,
+} from '../utils/scheduleImportParser';
+import { launchGeminiApp, type IncomingSchedulePayload } from '../utils/incomingSchedule';
 
 interface WorkViewProps {
   now: Date;
   workplaces: Workplace[];
   recurringRules: RecurringShiftRule[];
   shifts: WorkShift[];
+  personalEvents: PersonalEvent[];
+  incomingSchedulePayload?: IncomingSchedulePayload | null;
+  onConsumeIncomingSchedule?: () => void;
   onAddWorkplace: (wp: Omit<Workplace, 'id'>) => Workplace;
   onUpdateWorkplace: (id: string, patch: Partial<Workplace>) => void;
   onDeleteWorkplace: (id: string) => void;
@@ -53,6 +69,9 @@ interface WorkViewProps {
     patch: { status?: ShiftStatus; isOverrideDeleted?: boolean }
   ) => void;
   onDeleteShift: (shift: WorkShift) => void;
+  onAddPersonalEvent: (ev: Omit<PersonalEvent, 'id'>) => void;
+  onUpdatePersonalEvent: (id: string, patch: Partial<PersonalEvent>) => void;
+  onDeletePersonalEvent: (id: string) => void;
 }
 
 const PRESET_COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ec4899', '#06b6d4', '#8b5cf6'];
@@ -63,6 +82,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
   workplaces,
   recurringRules,
   shifts,
+  personalEvents,
+  incomingSchedulePayload,
+  onConsumeIncomingSchedule,
   onAddWorkplace,
   onUpdateWorkplace,
   onDeleteWorkplace,
@@ -73,11 +95,60 @@ export const WorkView: React.FC<WorkViewProps> = ({
   onUpdateShift,
   onOverrideRecurringShift,
   onDeleteShift,
+  onAddPersonalEvent,
+  onUpdatePersonalEvent,
+  onDeletePersonalEvent,
 }) => {
   const [viewYear, setViewYear] = useState(now.getFullYear());
   const [viewMonth, setViewMonth] = useState(now.getMonth() + 1);
   const [selectedDateKey, setSelectedDateKey] = useState<string>(toLocalDateKey(now));
   const [showTaxDetail, setShowTaxDetail] = useState(true);
+
+  // Important Personal Event Modal
+  const [showEventModal, setShowEventModal] = useState(false);
+  const [evTitle, setEvTitle] = useState('');
+  const [evDate, setEvDate] = useState(toLocalDateKey(now));
+  const [evTime, setEvTime] = useState('15:00');
+  const [evCategory, setEvCategory] = useState<EventCategory>('important');
+  const [evPrepMin, setEvPrepMin] = useState(30);
+  const [evMemo, setEvMemo] = useState('');
+
+  // Gemini Schedule Import Modal
+  const [showGeminiModal, setShowGeminiModal] = useState(false);
+  const [geminiRawText, setGeminiRawText] = useState('');
+  const [parsedImports, setParsedImports] = useState<ParsedImportedEvent[]>([]);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  // Auto-open Gemini Import Modal when Android Share / DeepLink / Calendar Intent arrives
+  useEffect(() => {
+    if (!incomingSchedulePayload) return;
+    if (incomingSchedulePayload.kind === 'calendar_insert') {
+      const startDate = incomingSchedulePayload.beginMs
+        ? new Date(incomingSchedulePayload.beginMs)
+        : now;
+      const endDate = incomingSchedulePayload.endMs
+        ? new Date(incomingSchedulePayload.endMs)
+        : undefined;
+      setParsedImports([
+        {
+          title: incomingSchedulePayload.title || '중요 일정',
+          startAt: startDate.toISOString(),
+          endAt: endDate?.toISOString(),
+          category: 'important',
+          priority: 'high',
+          prepMinutes: 30,
+          memo: incomingSchedulePayload.memo || '캘린더 인텐트에서 가져옴',
+        },
+      ]);
+      setGeminiRawText(incomingSchedulePayload.title || '');
+      setShowGeminiModal(true);
+    } else if (incomingSchedulePayload.text) {
+      setGeminiRawText(incomingSchedulePayload.text);
+      setParsedImports(parseSharedScheduleText(incomingSchedulePayload.text, now));
+      setShowGeminiModal(true);
+    }
+    onConsumeIncomingSchedule?.();
+  }, [incomingSchedulePayload, now, onConsumeIncomingSchedule]);
 
   // Unified Workplace + Schedule Modal
   const [showWpModal, setShowWpModal] = useState(false);
@@ -141,7 +212,71 @@ export const WorkView: React.FC<WorkViewProps> = ({
     return map;
   }, [monthShifts]);
 
+  const eventsByDate = useMemo(() => {
+    const map = new Map<string, PersonalEvent[]>();
+    for (const ev of personalEvents) {
+      const key = toLocalDateKey(new Date(ev.startAt));
+      const arr = map.get(key) ?? [];
+      arr.push(ev);
+      map.set(key, arr);
+    }
+    return map;
+  }, [personalEvents]);
+
   const selectedDayShifts = shiftsByDate.get(selectedDateKey) ?? [];
+  const selectedDayEvents = eventsByDate.get(selectedDateKey) ?? [];
+
+  const handleSavePersonalEvent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evTitle.trim() || !evDate) return;
+    const [y, m, d] = evDate.split('-').map(Number);
+    const [hh, mm] = evTime.split(':').map(Number);
+    const start = new Date(y, m - 1, d, hh, mm, 0, 0);
+    onAddPersonalEvent({
+      title: evTitle.trim(),
+      startAt: start.toISOString(),
+      category: evCategory,
+      priority: 'high',
+      prepMinutes: Math.max(0, Number(evPrepMin) || 30),
+      memo: evMemo.trim() || undefined,
+      completed: false,
+    });
+    setEvTitle('');
+    setEvMemo('');
+    setShowEventModal(false);
+  };
+
+  const handleParseGeminiText = () => {
+    setParsedImports(parseSharedScheduleText(geminiRawText, now));
+  };
+
+  const handleImportAllParsed = () => {
+    for (const item of parsedImports) {
+      onAddPersonalEvent({
+        title: item.title,
+        startAt: item.startAt,
+        endAt: item.endAt,
+        category: item.category,
+        priority: item.priority,
+        prepMinutes: item.prepMinutes,
+        memo: item.memo,
+        completed: false,
+      });
+    }
+    setParsedImports([]);
+    setGeminiRawText('');
+    setShowGeminiModal(false);
+  };
+
+  const handleCopyGeminiPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(GEMINI_PROMPT_TEMPLATE);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   const calendarCells = useMemo(() => {
     const firstDay = new Date(viewYear, viewMonth - 1, 1);
@@ -609,19 +744,36 @@ export const WorkView: React.FC<WorkViewProps> = ({
         )}
       </section>
 
-      {/* Calendar */}
+      {/* Calendar (Shifts + Personal Important Events + Gemini Import!) */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
-        <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center justify-between gap-1.5 mb-3 flex-wrap">
           <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-            <CalendarIcon className="h-4 w-4 text-indigo-400" /> {viewMonth}월 근무 캘린더
+            <CalendarIcon className="h-4 w-4 text-indigo-400" /> {viewMonth}월 알바 · 중요 일정
           </h3>
-          <button
-            onClick={() => openSingleShiftModal(selectedDateKey)}
-            disabled={workplaces.length === 0}
-            className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-slate-700 disabled:opacity-40"
-          >
-            <Plus className="h-3.5 w-3.5" /> 대타·단발 근무
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setShowGeminiModal(true)}
+              className="inline-flex items-center gap-1 rounded-xl bg-purple-600/25 border border-purple-500/40 px-2.5 py-1.5 text-[11px] font-bold text-purple-200 hover:bg-purple-600/40"
+            >
+              <Sparkles className="h-3 w-3" /> Gemini 연동
+            </button>
+            <button
+              onClick={() => {
+                setEvDate(selectedDateKey);
+                setShowEventModal(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-amber-500/20 border border-amber-500/35 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+            >
+              <Star className="h-3 w-3" /> 중요일정
+            </button>
+            <button
+              onClick={() => openSingleShiftModal(selectedDateKey)}
+              disabled={workplaces.length === 0}
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-slate-700 disabled:opacity-40"
+            >
+              <Plus className="h-3 w-3" /> 대타
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-7 text-center text-[11px] font-medium text-slate-400 mb-1.5">
@@ -636,6 +788,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
           {calendarCells.map((cell, idx) => {
             if (!cell.dateKey) return <div key={`empty-${idx}`} className="h-11" />;
             const dayShifts = shiftsByDate.get(cell.dateKey) ?? [];
+            const dayEvents = eventsByDate.get(cell.dateKey) ?? [];
             const isSelected = cell.dateKey === selectedDateKey;
             const isToday = cell.dateKey === toLocalDateKey(now);
 
@@ -652,9 +805,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
                 }`}
               >
                 <span>{cell.dayNum}</span>
-                {dayShifts.length > 0 && (
-                  <div className="mt-0.5 flex gap-0.5">
-                    {dayShifts.slice(0, 3).map((s) => (
+                {(dayShifts.length > 0 || dayEvents.length > 0) && (
+                  <div className="mt-0.5 flex items-center gap-0.5">
+                    {dayShifts.slice(0, 2).map((s) => (
                       <span
                         key={s.id}
                         className="h-1.5 w-1.5 rounded-full"
@@ -666,6 +819,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
                         }}
                       />
                     ))}
+                    {dayEvents.length > 0 && (
+                      <span className="h-1.5 w-1.5 rounded-sm bg-amber-400" title="중요 일정" />
+                    )}
                   </div>
                 )}
               </button>
@@ -673,19 +829,68 @@ export const WorkView: React.FC<WorkViewProps> = ({
           })}
         </div>
 
-        {/* Selected Date Shifts */}
-        <div className="mt-4 border-t border-slate-800 pt-3">
-          <div className="flex items-center justify-between mb-2">
+        {/* Selected Date Shifts & Personal Important Events */}
+        <div className="mt-4 border-t border-slate-800 pt-3 space-y-2.5">
+          <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-300">
-              {selectedDateKey} 근무 ({selectedDayShifts.length}건)
+              {selectedDateKey} 일정 (알바 {selectedDayShifts.length} · 중요일정 {selectedDayEvents.length})
             </span>
           </div>
 
-          {selectedDayShifts.length === 0 ? (
+          {selectedDayEvents.length > 0 && (
+            <div className="space-y-1.5">
+              {selectedDayEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className={`flex items-center justify-between rounded-xl border p-3 ${
+                    ev.completed
+                      ? 'border-slate-800 bg-slate-950/40 opacity-60'
+                      : 'border-amber-500/35 bg-amber-950/20'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <button
+                      onClick={() => onUpdatePersonalEvent(ev.id, { completed: !ev.completed })}
+                      className={`mt-0.5 shrink-0 ${
+                        ev.completed ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
+                    >
+                      {ev.completed ? (
+                        <CheckCircle2 className="h-4 w-4" />
+                      ) : (
+                        <Star className="h-4 w-4 fill-amber-400" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <p
+                        className={`text-xs font-bold truncate ${
+                          ev.completed ? 'line-through text-slate-400' : 'text-white'
+                        }`}
+                      >
+                        {ev.title}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        {formatTime(ev.startAt)} · 준비 {ev.prepMinutes}분
+                        {ev.memo ? ` · ${ev.memo}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => onDeletePersonalEvent(ev.id)}
+                    className="p-1 text-slate-500 hover:text-rose-400 shrink-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {selectedDayShifts.length === 0 && selectedDayEvents.length === 0 ? (
             <p className="rounded-xl bg-slate-950/50 py-3 text-center text-xs text-slate-500">
-              선택한 날짜에 예정된 근무가 없습니다.
+              선택한 날짜에 예정된 알바나 중요 일정이 없습니다.
             </p>
-          ) : (
+          ) : selectedDayShifts.length > 0 ? (
             <div className="space-y-2">
               {selectedDayShifts.map((shift) => {
                 const wp = wpMap.get(shift.workplaceId);
@@ -750,9 +955,203 @@ export const WorkView: React.FC<WorkViewProps> = ({
                 );
               })}
             </div>
-          )}
+          ) : null}
         </div>
       </section>
+
+      {/* Modal: Add Important Personal Event */}
+      {showEventModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSavePersonalEvent}
+            className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-slate-900 p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white flex items-center gap-1.5">
+                <Star className="h-4 w-4 text-amber-400 fill-amber-400" /> 내 중요 일정 추가
+              </h3>
+              <button type="button" onClick={() => setShowEventModal(false)} className="text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400">일정 제목</label>
+              <input
+                type="text"
+                required
+                value={evTitle}
+                onChange={(e) => setEvTitle(e.target.value)}
+                placeholder="예: 치과 예약, 시험 접수, 친구 약속"
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400">날짜</label>
+                <input
+                  type="date"
+                  required
+                  value={evDate}
+                  onChange={(e) => setEvDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400">시각</label>
+                <input
+                  type="time"
+                  required
+                  value={evTime}
+                  onChange={(e) => setEvTime(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400">분류</label>
+                <select
+                  value={evCategory}
+                  onChange={(e) => setEvCategory(e.target.value as EventCategory)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                >
+                  <option value="important">중요 / 병원 / 면접</option>
+                  <option value="appointment">약속 / 모임</option>
+                  <option value="study">공부 / 시험</option>
+                  <option value="other">기타</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs text-slate-400">준비+이동 시간 (분)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={evPrepMin}
+                  onChange={(e) => setEvPrepMin(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400">메모 (선택)</label>
+              <input
+                type="text"
+                value={evMemo}
+                onChange={(e) => setEvMemo(e.target.value)}
+                placeholder="장소나 준비물"
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full rounded-2xl bg-amber-500 py-3 text-sm font-bold text-slate-950 hover:bg-amber-400"
+            >
+              중요 일정 저장하기
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Gemini App Chat -> ShiftDay Schedule Importer */}
+      {showGeminiModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl border border-purple-500/40 bg-slate-900 p-5 shadow-2xl space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-purple-400" /> Gemini 채팅으로 일정 넣기
+              </h3>
+              <button onClick={() => setShowGeminiModal(false)} className="text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-purple-950/35 border border-purple-500/30 p-3 text-[11px] text-purple-200 space-y-2 leading-relaxed">
+              <p className="font-bold text-purple-100">📱 휴대폰 Gemini 앱에서 바로 보내는 법:</p>
+              <p>
+                1. Gemini 앱에서 <em>"내일 오후 3시 치과 예약, 금요일 저녁 7시 약속 일정 정리해줘"</em>라고 말하세요.
+              </p>
+              <p>
+                2. Gemini 답변 아래 <strong>[공유(Share)] → [ShiftDay]</strong>를 누르면 자동으로 이 화면이 열리며 일정이 추출됩니다! (API 키 소모 0!)
+              </p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void launchGeminiApp()}
+                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-purple-600 py-2 text-xs font-bold text-white hover:bg-purple-500"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Gemini 앱 열기
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyGeminiPrompt}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200"
+                >
+                  <Copy className="h-3.5 w-3.5" /> {copiedPrompt ? '복사됨!' : '명령어 복사'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400">Gemini 답변 / 일정 텍스트 (공유 시 자동 입력됨)</label>
+              <textarea
+                rows={4}
+                value={geminiRawText}
+                onChange={(e) => setGeminiRawText(e.target.value)}
+                placeholder={'예:\n내일 오후 3시 치과 예약\n1월 8일 19:30 친구 저녁 약속'}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-white outline-none focus:border-purple-400"
+              />
+              <button
+                type="button"
+                onClick={handleParseGeminiText}
+                className="mt-2 w-full rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500"
+              >
+                일정 자동 추출하기 (무료 로컬 파서)
+              </button>
+            </div>
+
+            {parsedImports.length > 0 && (
+              <div className="space-y-2 border-t border-slate-800 pt-3">
+                <p className="text-xs font-bold text-emerald-300">
+                  추출된 일정 ({parsedImports.length}건) — 확인 후 등록하세요!
+                </p>
+                {parsedImports.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 pr-2">
+                      <p className="font-bold text-white truncate">{item.title}</p>
+                      <p className="text-[10px] text-slate-400">
+                        {toLocalDateKey(new Date(item.startAt))} {formatTime(item.startAt)} (준비 {item.prepMinutes}분)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setParsedImports((prev) => prev.filter((_, i) => i !== idx))}
+                      className="text-rose-400 p-1"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleImportAllParsed}
+                  className="w-full rounded-2xl bg-emerald-500 py-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  ✅ {parsedImports.length}건 일정 모두 캘린더에 등록!
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* UNIFIED Modal: Add/Edit Workplace + Integrated Schedule Rules */}
       {showWpModal && (

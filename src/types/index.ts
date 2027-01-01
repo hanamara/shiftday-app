@@ -199,12 +199,27 @@ export interface QuizProgress {
   correctStreak: number;
 }
 
+export type EventCategory = 'important' | 'appointment' | 'study' | 'other';
+
+export interface PersonalEvent {
+  id: string;
+  title: string;
+  startAt: string; // ISO
+  endAt?: string; // ISO
+  category: EventCategory;
+  priority: 'high' | 'normal';
+  prepMinutes: number; // 출근/외출 준비 시간 (취침 충돌 감지용)
+  memo?: string;
+  completed?: boolean;
+}
+
 export interface AppState {
   dayCycles: DayCycle[];
   activeCycleId: string | null;
   workplaces: Workplace[];
   recurringRules: RecurringShiftRule[];
   shifts: WorkShift[];
+  personalEvents: PersonalEvent[];
   mealLogs: MealLog[];
   favoriteFoods: FoodItem[];
   customFoods: FoodItem[];

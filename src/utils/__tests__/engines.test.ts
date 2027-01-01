@@ -17,6 +17,7 @@ import {
 import { DEFAULT_SETTINGS } from '../../store/useAppStore';
 import { generateTrianglePuzzle } from '../../data/trianglePuzzle';
 import { parseKoreanNutritionLabel } from '../nutritionParser';
+import { parseSharedScheduleText } from '../scheduleImportParser';
 import type { DayCycle, RecurringShiftRule, WorkShift, Workplace } from '../../types';
 
 describe('Dynamic Day & Sleep Rhythm Engine', () => {
@@ -178,6 +179,71 @@ describe('Triangle Count Puzzle & Korean Nutrition Label Parser', () => {
     expect(parsed.food.fat).toBe(9);
     expect(parsed.food.protein).toBe(11);
     expect(parsed.food.sodium).toBe(450);
+  });
+
+  it('detects sleep-window clash danger and computes bio-rhythm days until next shift', () => {
+    const wp: Workplace = {
+      id: 'wp1',
+      name: '야간 편의점',
+      color: '#6366f1',
+      hourlyWage: 10320,
+      employeeScale: 'over5',
+      hasNightAllowance: true,
+      hasWeeklyHolidayPay: true,
+      hasOvertimeAllowance: false,
+      taxType: 'none',
+      payDay: 10,
+      prepMinutes: 60,
+      defaultBreakMinutes: 60,
+    };
+    // Woke up at 18:00 -> recommended sleep is next day 10:30 ~ 18:00
+    const cycle: DayCycle = {
+      id: 'c-bio',
+      wakeUpAt: new Date(2027, 0, 2, 18, 0, 0).toISOString(),
+      targetSleepHours: 7.5,
+    };
+    // Shift starts next day 14:00 (prep at 13:00) -> directly clashes with 10:30~18:00 sleep window!
+    const clashingShift: WorkShift = {
+      id: 's-clash',
+      workplaceId: 'wp1',
+      startAt: new Date(2027, 0, 3, 14, 0, 0).toISOString(),
+      endAt: new Date(2027, 0, 3, 20, 0, 0).toISOString(),
+      breakMinutes: 30,
+      status: 'scheduled',
+    };
+    const advice = computeNextShiftSleepAdvice(
+      [clashingShift],
+      [wp],
+      DEFAULT_SETTINGS,
+      new Date(2027, 0, 2, 22, 0, 0),
+      cycle
+    );
+    expect(advice).not.toBeNull();
+    expect(advice!.sleepOverlapDanger).toBe(true);
+    expect(advice!.sleepOverlapMinutes).toBeGreaterThan(60);
+    expect(advice!.urgency).toBe('urgent');
+  });
+
+  it('parses Gemini shared Korean schedule text and shiftday:// deep link without API calls', () => {
+    const now = new Date(2027, 0, 2, 10, 0, 0);
+    const shared = `- 내일 오후 3시 치과 예약\n- 2027-01-08 19:30 친구 저녁 약속`;
+    const parsed = parseSharedScheduleText(shared, now);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].title).toContain('치과');
+    expect(new Date(parsed[0].startAt).getDate()).toBe(3);
+    expect(new Date(parsed[0].startAt).getHours()).toBe(15);
+    expect(parsed[1].title).toContain('친구');
+    expect(new Date(parsed[1].startAt).getDate()).toBe(8);
+    expect(new Date(parsed[1].startAt).getHours()).toBe(19);
+    expect(new Date(parsed[1].startAt).getMinutes()).toBe(30);
+
+    const dl = parseSharedScheduleText(
+      'shiftday://add-event?title=%EC%B9%98%EA%B3%BC&start=2027-01-05T15:00&prep=40',
+      now
+    );
+    expect(dl).toHaveLength(1);
+    expect(dl[0].title).toBe('치과');
+    expect(dl[0].prepMinutes).toBe(40);
   });
 });
 

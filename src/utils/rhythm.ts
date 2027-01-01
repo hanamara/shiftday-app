@@ -2,6 +2,7 @@ import type {
   DayCycle,
   DayPhase,
   MealScheduleItem,
+  PersonalEvent,
   UserProfile,
   UserSettings,
   WorkShift,
@@ -206,18 +207,27 @@ export interface ShiftSleepAdvice {
   recommendedBedAt: string;
   hoursUntilShift: number;
   minutesUntilBed: number;
+  bioDaysUntil: number; // 생체리듬(기상~다음기상 24h 사이클) 기준 몇 일 뒤 출근인지
+  bioDaysLabel: string; // 예: "생체리듬상 오늘 (취침 전)", "생체리듬상 1일 뒤 출근", "생체리듬상 2일 뒤 출근"
+  sleepOverlapDanger: boolean; // 현재 예상 취침 시간대와 출근/근무 시간이 겹치는 위험 여부!
+  sleepOverlapMinutes: number;
+  sleepOverlapMessage?: string;
   urgency: 'ok' | 'soon' | 'urgent';
   message: string;
 }
 
 /**
- * 다음 알바 출근을 기준으로 역산한 적정 취침/기상 시각 안내
+ * 다음 알바 출근을 기준으로:
+ * 1) 생체리듬상(현재 기상 T0 기준 24h 사이클) 몇 일 뒤 출근인지 계산
+ * 2) 현재 예상 취침 구간과 알바(준비시간 포함)가 겹칠 경우 위험 알림 생성
+ * 3) 역산 적정 취침/기상 시각 안내
  */
 export function computeNextShiftSleepAdvice(
   shifts: WorkShift[],
   workplaces: Workplace[],
   settings: UserSettings,
-  now: Date = new Date()
+  now: Date = new Date(),
+  activeCycle?: DayCycle | null
 ): ShiftSleepAdvice | null {
   const wpMap = new Map(workplaces.map((w) => [w.id, w]));
   const nowMs = now.getTime();
@@ -231,25 +241,80 @@ export function computeNextShiftSleepAdvice(
   if (!wp) return null;
 
   const shiftStart = new Date(upcoming.startAt);
-  const recommendedWake = addMinutes(shiftStart, -(wp.prepMinutes || 60));
-  const recommendedBed = addMinutes(
-    recommendedWake,
-    -(settings.targetSleepHours * 60 + 15)
-  );
+  const shiftEnd = new Date(upcoming.endAt);
+  const prepMin = wp.prepMinutes || 60;
+  const recommendedWake = addMinutes(shiftStart, -prepMin);
+  const targetSleepH = settings.targetSleepHours || 7.5;
+  const recommendedBed = addMinutes(recommendedWake, -(targetSleepH * 60 + 15));
 
   const hoursUntilShift = (shiftStart.getTime() - nowMs) / HOUR_MS;
   const minutesUntilBed = Math.round((recommendedBed.getTime() - nowMs) / MIN_MS);
 
-  let urgency: ShiftSleepAdvice['urgency'] = 'ok';
-  let message = `${formatTimeWithDayHint(recommendedBed.toISOString(), now.toISOString())} 전에 취침하면 ${settings.targetSleepHours}시간 수면 확보`;
+  // Compute biological day distance & current sleep window clash
+  let bioDaysUntil = Math.max(0, Math.floor(hoursUntilShift / 24));
+  let bioDaysLabel =
+    bioDaysUntil === 0
+      ? '생체리듬상 오늘 출근'
+      : `생체리듬상 ${bioDaysUntil}일 뒤 출근`;
+  let sleepOverlapDanger = false;
+  let sleepOverlapMinutes = 0;
+  let sleepOverlapMessage: string | undefined;
 
-  if (minutesUntilBed <= 0) {
+  if (activeCycle) {
+    const wakeMs = new Date(activeCycle.wakeUpAt).getTime();
+    const awakeTargetH = Math.max(12, Math.min(20, 24 - targetSleepH));
+    const expectedSleepStartMs = activeCycle.sleepStartAt
+      ? new Date(activeCycle.sleepStartAt).getTime()
+      : wakeMs + awakeTargetH * HOUR_MS;
+    const expectedSleepEndMs = expectedSleepStartMs + targetSleepH * HOUR_MS;
+
+    const shiftPrepStartMs = recommendedWake.getTime();
+    const shiftEndMs = shiftEnd.getTime();
+
+    // Check overlap between [expectedSleepStart, expectedSleepEnd] and [shiftPrepStart, shiftEnd]
+    const overlapStart = Math.max(expectedSleepStartMs, shiftPrepStartMs);
+    const overlapEnd = Math.min(expectedSleepEndMs, shiftEndMs);
+    if (overlapEnd > overlapStart) {
+      sleepOverlapDanger = true;
+      sleepOverlapMinutes = Math.round((overlapEnd - overlapStart) / MIN_MS);
+      sleepOverlapMessage = `위험! 현재 예상 취침(${formatTime(new Date(expectedSleepStartMs))}~${formatTime(
+        new Date(expectedSleepEndMs)
+      )})과 ${wp.name} 출근 준비(${formatTime(recommendedWake)})가 ${formatDurationMinutes(
+        sleepOverlapMinutes
+      )} 겹칩니다! 취침을 앞당기거나 분할 수면을 조정하세요.`;
+    }
+
+    const msFromWake = shiftStart.getTime() - wakeMs;
+    if (shiftStart.getTime() < expectedSleepStartMs) {
+      bioDaysUntil = 0;
+      bioDaysLabel = '생체리듬상 오늘 (자기 전 출근)';
+    } else if (shiftStart.getTime() < expectedSleepEndMs) {
+      bioDaysUntil = 0;
+      bioDaysLabel = '🚨 현재 취침 시간대와 충돌!';
+    } else {
+      // Count biological 24h cycles after wakeUpAt
+      bioDaysUntil = Math.max(1, Math.floor(msFromWake / (24 * HOUR_MS)));
+      bioDaysLabel =
+        bioDaysUntil === 1
+          ? '생체리듬상 1일 뒤 출근 (한 번 자고 출근)'
+          : `생체리듬상 ${bioDaysUntil}일 뒤 출근 (${bioDaysUntil}번 수면 후)`;
+    }
+  }
+
+  let urgency: ShiftSleepAdvice['urgency'] = 'ok';
+  let message = `${formatTimeWithDayHint(recommendedBed.toISOString(), now.toISOString())} 전에 취침하면 ${targetSleepH}시간 수면 확보`;
+
+  if (sleepOverlapDanger || minutesUntilBed <= 0) {
     urgency = 'urgent';
-    const availableHours = Math.max(
-      0,
-      (recommendedWake.getTime() - nowMs - 15 * MIN_MS) / HOUR_MS
-    );
-    message = `지금 바로 취침해도 최대 ${availableHours.toFixed(1)}시간 수면 가능! 서둘러 휴식하세요.`;
+    if (sleepOverlapDanger && sleepOverlapMessage) {
+      message = sleepOverlapMessage;
+    } else {
+      const availableHours = Math.max(
+        0,
+        (recommendedWake.getTime() - nowMs - 15 * MIN_MS) / HOUR_MS
+      );
+      message = `지금 바로 취침해도 최대 ${availableHours.toFixed(1)}시간 수면 가능! 서둘러 휴식하세요.`;
+    }
   } else if (minutesUntilBed <= 120) {
     urgency = 'soon';
     message = `목표 수면 확보까지 ${formatDurationMinutes(minutesUntilBed)} 남았습니다. 수면 준비를 시작하세요.`;
@@ -262,8 +327,76 @@ export function computeNextShiftSleepAdvice(
     recommendedBedAt: recommendedBed.toISOString(),
     hoursUntilShift,
     minutesUntilBed,
+    bioDaysUntil,
+    bioDaysLabel,
+    sleepOverlapDanger,
+    sleepOverlapMinutes,
+    sleepOverlapMessage,
     urgency,
     message,
+  };
+}
+
+export interface UpcomingEventAdvice {
+  event: PersonalEvent;
+  bioDaysLabel: string;
+  sleepOverlapDanger: boolean;
+  overlapMinutes: number;
+  recommendedWakeAt: string;
+}
+
+/**
+ * 다가오는 중요 일정의 생체리듬상 며칠 뒤 & 현재 취침시간 충돌 여부 검사
+ */
+export function computeUpcomingEventAdvice(
+  events: PersonalEvent[],
+  settings: UserSettings,
+  now: Date = new Date(),
+  activeCycle?: DayCycle | null
+): UpcomingEventAdvice | null {
+  const nowMs = now.getTime();
+  const next = events
+    .filter((e) => !e.completed && new Date(e.startAt).getTime() > nowMs)
+    .sort((a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime())[0];
+  if (!next) return null;
+
+  const startMs = new Date(next.startAt).getTime();
+  const endMs = next.endAt ? new Date(next.endAt).getTime() : startMs + HOUR_MS;
+  const prepStartMs = startMs - (next.prepMinutes || 30) * MIN_MS;
+  const targetSleepH = settings.targetSleepHours || 7.5;
+
+  let bioDaysLabel = '다가오는 중요 일정';
+  let sleepOverlapDanger = false;
+  let overlapMinutes = 0;
+
+  if (activeCycle) {
+    const wakeMs = new Date(activeCycle.wakeUpAt).getTime();
+    const awakeTargetH = Math.max(12, Math.min(20, 24 - targetSleepH));
+    const sleepStartMs = activeCycle.sleepStartAt
+      ? new Date(activeCycle.sleepStartAt).getTime()
+      : wakeMs + awakeTargetH * HOUR_MS;
+    const sleepEndMs = sleepStartMs + targetSleepH * HOUR_MS;
+
+    const ovStart = Math.max(sleepStartMs, prepStartMs);
+    const ovEnd = Math.min(sleepEndMs, endMs);
+    if (ovEnd > ovStart) {
+      sleepOverlapDanger = true;
+      overlapMinutes = Math.round((ovEnd - ovStart) / MIN_MS);
+      bioDaysLabel = '🚨 현재 취침 시간과 겹침!';
+    } else if (startMs < sleepStartMs) {
+      bioDaysLabel = '생체리듬상 오늘 (자기 전)';
+    } else {
+      const days = Math.max(1, Math.floor((startMs - wakeMs) / (24 * HOUR_MS)));
+      bioDaysLabel = `생체리듬상 ${days}일 뒤`;
+    }
+  }
+
+  return {
+    event: next,
+    bioDaysLabel,
+    sleepOverlapDanger,
+    overlapMinutes,
+    recommendedWakeAt: new Date(prepStartMs).toISOString(),
   };
 }
 
