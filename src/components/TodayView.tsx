@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  Droplets,
   Edit3,
   Flame,
+  Footprints,
+  HeartPulse,
   Moon,
   Plus,
   Sparkles,
@@ -16,6 +19,7 @@ import {
   Sun,
   Utensils,
   Wallet,
+  Watch,
 } from 'lucide-react';
 import type {
   Alarm,
@@ -42,6 +46,12 @@ import {
   toLocalDateKey,
 } from '../utils/rhythm';
 import { calculateMonthlyPayroll, expandShiftsInRange, formatKRW } from '../utils/payroll';
+import {
+  computeDynamicCalorieBudget,
+  computeHydrationGoalMl,
+  computeRhrRecoveryAdvice,
+  computeSleepQualityAndDebt,
+} from '../utils/healthConnect';
 
 interface TodayViewProps {
   now: Date;
@@ -57,6 +67,8 @@ interface TodayViewProps {
   onStartSleep: (sleepDate?: Date) => void;
   onCancelSleep: () => void;
   onAddAlarm: (alarm: Omit<Alarm, 'id'>) => void;
+  onLogWaterIntake: (amountMl: number) => void;
+  onDismissSuggestedWake: (wakeIso: string) => void;
   onNavigateTab: (tab: TabKey, presetSlot?: MealSlot) => void;
 }
 
@@ -80,6 +92,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onStartSleep,
   onCancelSleep,
   onAddAlarm,
+  onLogWaterIntake,
+  onDismissSuggestedWake,
   onNavigateTab,
 }) => {
   const [editingWake, setEditingWake] = useState(false);
@@ -134,6 +148,41 @@ export const TodayView: React.FC<TodayViewProps> = ({
     () => activeMeals.reduce((sum, m) => sum + m.calories, 0),
     [activeMeals]
   );
+
+  // Phase 1-3 Galaxy Fit & Samsung Health signals
+  const hs = settings.healthSync;
+  const dynamicBudget = useMemo(
+    () =>
+      computeDynamicCalorieBudget(
+        settings.dailyCalorieGoal,
+        hs?.todaySteps ?? 0,
+        hs?.todayActiveKcal ?? 0,
+        Boolean(hs?.enabled && hs?.dynamicCaloriesEnabled !== false)
+      ),
+    [settings.dailyCalorieGoal, hs?.todaySteps, hs?.todayActiveKcal, hs?.enabled, hs?.dynamicCaloriesEnabled]
+  );
+
+  const sleepSummary = useMemo(
+    () =>
+      computeSleepQualityAndDebt(
+        hs?.sleepSessions,
+        settings.targetSleepHours,
+        activeCycle?.wakeUpAt,
+        hs?.dismissedSleepWakeIso
+      ),
+    [hs?.sleepSessions, settings.targetSleepHours, activeCycle?.wakeUpAt, hs?.dismissedSleepWakeIso]
+  );
+
+  const rhrAdvice = useMemo(
+    () => computeRhrRecoveryAdvice(hs?.latestRhrBpm, hs?.baselineRhrBpm),
+    [hs?.latestRhrBpm, hs?.baselineRhrBpm]
+  );
+
+  const waterGoalMl = useMemo(
+    () => computeHydrationGoalMl(settings.profile.weightKg),
+    [settings.profile.weightKg]
+  );
+  const waterTodayMl = hs?.todayWaterMl ?? 0;
 
   const payroll = useMemo(
     () =>
@@ -261,6 +310,54 @@ export const TodayView: React.FC<TodayViewProps> = ({
           {toastMsg}
         </div>
       )}
+
+      {/* Phase 2: Galaxy Fit Sleep Auto-Wake Detection Banner */}
+      {hs?.enabled &&
+        hs?.autoSuggestWakeFromSleep !== false &&
+        sleepSummary.suggestedWakeSession && (
+          <section className="rounded-2xl border border-teal-400/50 bg-teal-950/50 p-3.5 shadow-lg space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <Watch className="h-4 w-4 text-teal-300 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-teal-200">
+                    갤럭시 핏 기상 감지! ({formatTime(sleepSummary.suggestedWakeSession.endAt)} 기상)
+                  </p>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    총 {formatDurationMinutes(sleepSummary.suggestedWakeSession.durationMin)} 수면
+                    {sleepSummary.suggestedWakeSession.deepMin > 0
+                      ? ` · 깊은수면 ${formatDurationMinutes(sleepSummary.suggestedWakeSession.deepMin)}`
+                      : ''}
+                    {sleepSummary.suggestedWakeSession.remMin > 0
+                      ? ` · 렘 ${formatDurationMinutes(sleepSummary.suggestedWakeSession.remMin)}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const wakeIso = sleepSummary.suggestedWakeSession!.endAt;
+                  onStartNewDay(new Date(wakeIso));
+                  onDismissSuggestedWake(wakeIso);
+                  showToast(`갤럭시 핏 기상 시각(${formatTime(wakeIso)})으로 오늘 하루가 시작되었습니다!`);
+                }}
+                className="flex-1 rounded-xl bg-teal-400 py-2 text-xs font-extrabold text-slate-950"
+              >
+                ☀️ 이 시각으로 오늘 하루(T₀) 시작
+              </button>
+              <button
+                type="button"
+                onClick={() => onDismissSuggestedWake(sleepSummary.suggestedWakeSession!.endAt)}
+                className="rounded-xl bg-slate-800 px-3 py-2 text-xs text-slate-300"
+              >
+                무시
+              </button>
+            </div>
+          </section>
+        )}
 
       {/* Hero: Dynamic Day / Sleep Status Card */}
       {!activeCycle ? (
@@ -572,16 +669,21 @@ export const TodayView: React.FC<TodayViewProps> = ({
           <p className="mt-1.5 text-lg font-extrabold text-white leading-tight">
             {todayCalories.toLocaleString()}
             <span className="ml-1 text-[10px] font-normal text-slate-400">
-              / {settings.dailyCalorieGoal.toLocaleString()}
+              / {dynamicBudget.effectiveGoalKcal.toLocaleString()}
             </span>
           </p>
+          {dynamicBudget.activityBonusKcal > 0 && (
+            <p className="text-[9px] font-semibold text-teal-300 truncate">
+              활동 +{dynamicBudget.activityBonusKcal} kcal 반영
+            </p>
+          )}
           <div className="mt-2 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
             <div
               className={`h-full rounded-full ${
-                todayCalories > settings.dailyCalorieGoal ? 'bg-rose-400' : 'bg-emerald-400'
+                todayCalories > dynamicBudget.effectiveGoalKcal ? 'bg-rose-400' : 'bg-emerald-400'
               }`}
               style={{
-                width: `${Math.min(100, Math.round((todayCalories / Math.max(1, settings.dailyCalorieGoal)) * 100))}%`,
+                width: `${Math.min(100, Math.round((todayCalories / Math.max(1, dynamicBudget.effectiveGoalKcal)) * 100))}%`,
               }}
             />
           </div>
@@ -603,6 +705,91 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </p>
         </button>
       </div>
+
+      {/* Phase 1-3: Galaxy Fit Activity, Hydration (+250ml), & Heart Recovery Strip */}
+      <section className="rounded-2xl border border-teal-500/25 bg-slate-900/80 p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Footprints className="h-4 w-4 text-teal-400 shrink-0" />
+            <span className="text-xs font-bold text-white truncate">
+              오늘 활동 · 수분 · 컨디션
+            </span>
+          </div>
+          {rhrAdvice && (
+            <span
+              className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                rhrAdvice.status === 'fatigue'
+                  ? 'bg-rose-500/20 text-rose-300'
+                  : rhrAdvice.status === 'caution'
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
+              <HeartPulse className="h-3 w-3" /> {rhrAdvice.latestBpm} bpm
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {/* Steps & Active Burn */}
+          <button
+            type="button"
+            onClick={() => onNavigateTab('settings')}
+            className="min-w-0 rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 text-left"
+          >
+            <p className="text-[10px] text-slate-400">걸음수 · 활동 소모</p>
+            <p className="mt-0.5 text-sm font-extrabold text-teal-300 truncate">
+              {(hs?.todaySteps ?? 0).toLocaleString()}보
+            </p>
+            <p className="text-[10px] text-slate-400 truncate">
+              {(hs?.todayActiveKcal ?? 0) > 0
+                ? `활동 ${hs?.todayActiveKcal} kcal`
+                : dynamicBudget.activityBonusKcal > 0
+                ? `목표 +${dynamicBudget.activityBonusKcal} kcal`
+                : hs?.enabled
+                ? '삼성 헬스 연동 중'
+                : '설정에서 연동'}
+            </p>
+          </button>
+
+          {/* Hydration + 1-Tap +250ml Button */}
+          <div className="min-w-0 rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 flex items-center justify-between gap-1.5">
+            <div className="min-w-0">
+              <p className="text-[10px] text-slate-400 flex items-center gap-1">
+                <Droplets className="h-3 w-3 text-sky-400 shrink-0" /> 수분
+              </p>
+              <p className="mt-0.5 text-sm font-extrabold text-sky-300 truncate">
+                {(waterTodayMl / 1000).toFixed(2)}L
+              </p>
+              <p className="text-[9px] text-slate-500 truncate">
+                목표 {(waterGoalMl / 1000).toFixed(1)}L
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onLogWaterIntake(250);
+                showToast('💧 물 +250ml 기록! (삼성 헬스 자동 반영)');
+              }}
+              className="shrink-0 rounded-lg bg-sky-500/20 border border-sky-400/40 px-2 py-1.5 text-[10px] font-extrabold text-sky-200 hover:bg-sky-500/35 active:scale-95"
+            >
+              +250ml
+            </button>
+          </div>
+        </div>
+
+        {/* Recovery Fatigue or Sleep Debt Alert */}
+        {rhrAdvice && rhrAdvice.status === 'fatigue' && (
+          <p className="rounded-xl bg-rose-500/15 border border-rose-500/35 px-2.5 py-1.5 text-[11px] text-rose-200 leading-relaxed">
+            ❤️ {rhrAdvice.message}
+          </p>
+        )}
+        {sleepSummary.weeklyDebtMinutes >= 120 && (
+          <p className="rounded-xl bg-indigo-500/15 border border-indigo-400/30 px-2.5 py-1.5 text-[11px] text-indigo-200 leading-relaxed">
+            😴 최근 7일 누적 수면 부채가 <strong>{formatDurationMinutes(sleepSummary.weeklyDebtMinutes)}</strong> 쌓였습니다. 다음 휴무일에 회복 수면을 확보하세요.
+          </p>
+        )}
+      </section>
 
       {/* Dynamic Meal & Bio Timeline */}
       {activeCycle && rhythm && (

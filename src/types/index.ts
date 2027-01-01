@@ -34,7 +34,7 @@ export interface FoodItem {
   fat: number;
   sugar?: number;
   sodium?: number;
-  source: 'builtin' | 'openfoodfacts' | 'mfds' | 'custom' | 'ai' | 'recipe';
+  source: 'builtin' | 'openfoodfacts' | 'mfds' | 'custom' | 'ai' | 'recipe' | 'samsung_health';
   barcode?: string;
 }
 
@@ -186,9 +186,41 @@ export interface WeightHistoryEntry {
   sourceApp?: string;
 }
 
+export interface BodyFatHistoryEntry {
+  bodyFatPercent: number;
+  measuredAt: string; // ISO
+}
+
+export interface DailyStepsEntry {
+  dateKey: string; // YYYY-MM-DD
+  steps: number;
+}
+
+export interface HealthExerciseEntry {
+  title: string;
+  durationMin: number;
+  startAt: string; // ISO
+}
+
+export interface HealthSleepSession {
+  id: string;
+  startAt: string; // ISO
+  endAt: string; // ISO
+  durationMin: number;
+  deepMin: number;
+  remMin: number;
+  lightMin: number;
+  awakeMin: number;
+  sourceApp?: string;
+}
+
 export interface HealthSyncSettings {
   enabled: boolean;
   autoApplyCalorieGoal: boolean;
+  dynamicCaloriesEnabled?: boolean; // Phase 1: 걸음수·활동 소모 열량 기반 동적 목표 칼로리
+  autoSuggestWakeFromSleep?: boolean; // Phase 2: 갤럭시 핏 수면 종료 시 기상(T0) 제안
+  syncMealsToSamsungHealth?: boolean; // Phase 3: ShiftDay 식단 -> 삼성 헬스 역전송
+  dismissedSleepWakeIso?: string;
   lastSyncedAt?: string;
   latestBodyFatPercent?: number;
   latestLeanBodyMassKg?: number;
@@ -196,6 +228,23 @@ export interface HealthSyncSettings {
   latestMeasuredAt?: string;
   latestSourceApp?: string;
   weightHistory?: WeightHistoryEntry[];
+  bodyFatHistory?: BodyFatHistoryEntry[];
+  // Phase 1 Activity
+  todaySteps?: number;
+  todayActiveKcal?: number;
+  todayExercises?: HealthExerciseEntry[];
+  dailyStepsHistory?: DailyStepsEntry[];
+  // Phase 2 Galaxy Fit Sleep & RHR
+  sleepSessions?: HealthSleepSession[];
+  latestRhrBpm?: number;
+  baselineRhrBpm?: number;
+  latestRhrAt?: string;
+  // Phase 3 Hydration & Samsung Health Logged Meals
+  todayWaterMl?: number;
+  localWaterCycleId?: string;
+  localWaterFallbackMl?: number;
+  samsungFoods?: FoodItem[];
+  cachedSearchFoods?: FoodItem[];
 }
 
 export interface UserSettings {

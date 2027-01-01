@@ -19,8 +19,16 @@ import { generateTrianglePuzzle } from '../../data/trianglePuzzle';
 import { parseKoreanNutritionLabel } from '../nutritionParser';
 import { parseSharedScheduleText } from '../scheduleImportParser';
 import { convertRawCalendarEvents } from '../googleCalendarSync';
-import { normalizeHealthSnapshot } from '../healthConnect';
+import {
+  computeAdaptiveBodyFeedback,
+  computeDynamicCalorieBudget,
+  computeHydrationGoalMl,
+  computeRhrRecoveryAdvice,
+  computeSleepQualityAndDebt,
+  normalizeHealthSnapshot,
+} from '../healthConnect';
 import { selectActiveFlashLiteModels } from '../aiNutrition';
+import { searchLocalFoods } from '../foodApi';
 import type { DayCycle, RecurringShiftRule, WorkShift, Workplace } from '../../types';
 
 describe('Dynamic Day & Sleep Rhythm Engine', () => {
@@ -485,5 +493,78 @@ describe('v2.4 Persistence Migration & Google Calendar Auto-Sync', () => {
       'gemini-3.5-flash-lite',
       'gemini-2.5-flash-lite',
     ]);
+  });
+
+  it('computes Phase 1-3 Galaxy Fit & Samsung Health analytics accurately', () => {
+    // Phase 1: Dynamic calorie budget from steps/active burn
+    const dyn = computeDynamicCalorieBudget(2000, 12000, 520, true);
+    expect(dyn.activityBonusKcal).toBeGreaterThan(150);
+    expect(dyn.effectiveGoalKcal).toBe(2000 + dyn.activityBonusKcal);
+
+    // Phase 1: Adaptive body feedback (fat loss while keeping lean mass)
+    const nowMs = Date.now();
+    const fb = computeAdaptiveBodyFeedback(
+      [
+        { weightKg: 90.0, measuredAt: new Date(nowMs - 10 * 86400000).toISOString() },
+        { weightKg: 89.0, measuredAt: new Date(nowMs).toISOString() },
+      ],
+      [
+        { bodyFatPercent: 28.0, measuredAt: new Date(nowMs - 10 * 86400000).toISOString() },
+        { bodyFatPercent: 27.2, measuredAt: new Date(nowMs).toISOString() },
+      ],
+      [],
+      [],
+      'lose'
+    );
+    expect(fb.hasEnoughData).toBe(true);
+    expect(fb.weightDeltaKg).toBe(-1.0);
+    expect(fb.fatMassDeltaKg).toBeLessThan(0);
+    expect(fb.status).toBe('ideal');
+
+    // Phase 2: Galaxy Fit sleep stages, debt, and 1-tap T0 wake suggestion
+    const wakeMs = nowMs - 30 * 60_000; // woke 30 min ago
+    const sleepRes = computeSleepQualityAndDebt(
+      [
+        {
+          id: 's1',
+          startAt: new Date(wakeMs - 360 * 60_000).toISOString(),
+          endAt: new Date(wakeMs).toISOString(),
+          durationMin: 360,
+          deepMin: 75,
+          remMin: 80,
+          lightMin: 185,
+          awakeMin: 20,
+        },
+      ],
+      7.5,
+      new Date(nowMs - 20 * 3600_000).toISOString()
+    );
+    expect(sleepRes.suggestedWakeSession?.id).toBe('s1');
+    expect(sleepRes.weeklyDebtMinutes).toBeGreaterThan(60);
+    expect(sleepRes.deepPct).toBeGreaterThan(15);
+
+    // Phase 2: RHR fatigue alert
+    const rhr = computeRhrRecoveryAdvice(68, 61);
+    expect(rhr?.status).toBe('fatigue');
+    expect(rhr?.deltaBpm).toBe(7);
+
+    // Phase 3: Hydration goal & offline Samsung Health food reuse
+    expect(computeHydrationGoalMl(89.3)).toBe(2950);
+    const localHits = searchLocalFoods('바나나맛우유', [], []);
+    expect(localHits.length).toBeGreaterThan(0);
+    const shHits = searchLocalFoods('내맞춤샐러드', [], [
+      {
+        id: 'sh-1',
+        name: '내맞춤샐러드',
+        servingSize: 1,
+        servingUnit: '회분',
+        calories: 320,
+        carbs: 20,
+        protein: 28,
+        fat: 12,
+        source: 'samsung_health',
+      },
+    ]);
+    expect(shHits[0]?.source).toBe('samsung_health');
   });
 });

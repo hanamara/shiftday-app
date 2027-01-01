@@ -27,19 +27,20 @@ import {
   type UpdateCheckResult,
 } from '../utils/appUpdater';
 import { isNativeStateStorageAvailable } from '../utils/nativeStateStorage';
-import type { BodyCompositionSnapshot } from '../utils/healthConnect';
+import type { FullHealthSnapshot } from '../utils/healthConnect';
 import { HealthConnectSyncCard } from './HealthConnectSyncCard';
 import { NutritionProfileEditor } from './NutritionProfileEditor';
 
 interface SettingsStatsViewProps {
   dayCycles: DayCycle[];
+  activeCycleWakeMs?: number;
   mealLogs: MealLog[];
   workplacesCount: number;
   eventsCount: number;
   lastNativeSavedAt: number;
   healthSyncing?: boolean;
   onForceBackupNow: () => Promise<boolean>;
-  onApplyHealthSnapshot: (snapshot: BodyCompositionSnapshot) => void;
+  onApplyHealthSnapshot: (snapshot: FullHealthSnapshot) => void;
   settings: UserSettings;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onExportJson: () => string;
@@ -51,6 +52,7 @@ interface SettingsStatsViewProps {
 
 export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
   dayCycles,
+  activeCycleWakeMs,
   mealLogs,
   workplacesCount,
   eventsCount,
@@ -397,10 +399,16 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
         </div>
       </section>
 
-      {/* Atflee -> Samsung Health -> Health Connect Auto-Sync */}
+      {/* Atflee -> Samsung Health -> Galaxy Fit -> Health Connect Full Phase 1-3 Sync */}
       <HealthConnectSyncCard
         healthSync={settings.healthSync}
         currentWeightKg={settings.profile.weightKg}
+        dailyCalorieGoal={settings.dailyCalorieGoal}
+        profileGoal={settings.profile.goal}
+        targetSleepHours={settings.targetSleepHours}
+        activeCycleWakeMs={activeCycleWakeMs}
+        dayCycles={dayCycles}
+        mealLogs={mealLogs}
         syncing={healthSyncing}
         onUpdateHealthSync={(patch) =>
           onUpdateSettings({

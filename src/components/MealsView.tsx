@@ -50,6 +50,7 @@ import {
   runOfflineKoreanOcr,
   searchFirstPassByProductName,
 } from '../utils/nutritionParser';
+import { computeDynamicCalorieBudget } from '../utils/healthConnect';
 import { NutritionProfileEditor } from './NutritionProfileEditor';
 
 interface MealsViewProps {
@@ -66,6 +67,7 @@ interface MealsViewProps {
   initialSlot?: MealSlot | null;
   onConsumeInitialSlot?: () => void;
   onAddMealLog: (log: Omit<MealLog, 'id'>) => void;
+  onCacheDiscoveredFood: (food: FoodItem) => void;
   onDeleteMealLog: (id: string) => void;
   onToggleFavoriteFood: (food: FoodItem) => void;
   onAddCustomFood: (food: Omit<FoodItem, 'id' | 'source'>, source?: FoodItem['source']) => FoodItem;
@@ -90,6 +92,7 @@ const SOURCE_BADGE: Record<FoodItem['source'], { text: string; cls: string }> = 
   custom: { text: '내 제품', cls: 'bg-amber-500/20 text-amber-300' },
   ai: { text: 'AI 분석 저장', cls: 'bg-purple-500/20 text-purple-300' },
   recipe: { text: '내 레시피', cls: 'bg-pink-500/20 text-pink-300' },
+  samsung_health: { text: '삼성 헬스 기록', cls: 'bg-teal-500/20 text-teal-300' },
 };
 
 export const MealsView: React.FC<MealsViewProps> = ({
@@ -106,6 +109,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   initialSlot,
   onConsumeInitialSlot,
   onAddMealLog,
+  onCacheDiscoveredFood,
   onDeleteMealLog,
   onToggleFavoriteFood,
   onAddCustomFood,
@@ -136,10 +140,20 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [targetSlot, setTargetSlot] = useState<MealSlot>('breakfast');
   const [searchMode, setSearchMode] = useState<'search' | 'ai_photo' | 'recipes' | 'favorites'>('search');
 
+  const extraOfflineFoods = useMemo(
+    () => [
+      ...(settings.healthSync?.samsungFoods ?? []),
+      ...(settings.healthSync?.cachedSearchFoods ?? []),
+    ],
+    [settings.healthSync?.samsungFoods, settings.healthSync?.cachedSearchFoods]
+  );
+
   // Search tab state
   const [query, setQuery] = useState('');
   const [includeOnlineApi, setIncludeOnlineApi] = useState(true);
-  const [results, setResults] = useState<FoodItem[]>(() => searchLocalFoods('', customFoods));
+  const [results, setResults] = useState<FoodItem[]>(() =>
+    searchLocalFoods('', customFoods, extraOfflineFoods)
+  );
   const [loadingOnline, setLoadingOnline] = useState(false);
   const [apiWarnings, setApiWarnings] = useState<string[]>([]);
 
@@ -191,7 +205,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   // Debounced hybrid search
   useEffect(() => {
     if (!modalOpen || searchMode !== 'search') return;
-    const localImmediate = searchLocalFoods(query, customFoods);
+    const localImmediate = searchLocalFoods(query, customFoods, extraOfflineFoods);
     setResults(localImmediate);
     setApiWarnings([]);
 
@@ -206,6 +220,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
       try {
         const res = await searchAllFoodSources(query, {
           customFoods,
+          extraOfflineFoods,
           mfdsApiKey: settings.mfdsApiKey,
           includeOnline: true,
           signal: controller.signal,
@@ -223,7 +238,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, includeOnlineApi, customFoods, settings.mfdsApiKey, modalOpen, searchMode]);
+  }, [query, includeOnlineApi, customFoods, extraOfflineFoods, settings.mfdsApiKey, modalOpen, searchMode]);
 
   const nutritionRec = useMemo(
     () => computeNutritionRecommendation(settings.profile),
@@ -259,12 +274,31 @@ export const MealsView: React.FC<MealsViewProps> = ({
     [activeLogs]
   );
 
+  const dynamicBudget = useMemo(
+    () =>
+      computeDynamicCalorieBudget(
+        settings.dailyCalorieGoal,
+        settings.healthSync?.todaySteps ?? 0,
+        settings.healthSync?.todayActiveKcal ?? 0,
+        Boolean(settings.healthSync?.enabled && settings.healthSync?.dynamicCaloriesEnabled !== false)
+      ),
+    [
+      settings.dailyCalorieGoal,
+      settings.healthSync?.todaySteps,
+      settings.healthSync?.todayActiveKcal,
+      settings.healthSync?.enabled,
+      settings.healthSync?.dynamicCaloriesEnabled,
+    ]
+  );
+
+  const effectiveGoalKcal = isViewingActive ? dynamicBudget.effectiveGoalKcal : settings.dailyCalorieGoal;
+
   // Personalized coaching tip based on body profile & current intake
   const coachingTip = useMemo(() => {
     const remainProtein = Math.round(nutritionRec.proteinG - totals.protein);
-    const remainKcal = settings.dailyCalorieGoal - totals.calories;
+    const remainKcal = effectiveGoalKcal - totals.calories;
     if (totals.calories === 0) {
-      return `내 신체 기준(${nutritionRec.goalLabel}) 권장 섭취: ${nutritionRec.targetCalories} kcal · 단백질 ${nutritionRec.proteinG}g`;
+      return `내 신체 기준(${nutritionRec.goalLabel}) 권장 섭취: ${effectiveGoalKcal} kcal · 단백질 ${nutritionRec.proteinG}g`;
     }
     if (remainKcal < -150) {
       return `목표 칼로리를 ${Math.abs(remainKcal)} kcal 초과했어요. 다음 끼니는 가벼운 단백질 위주로 조절해 보세요.`;
@@ -273,7 +307,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
       return `권장 단백질까지 ${remainProtein}g 남았어요! 닭가슴살·계란·그릭요거트·프로틴을 추천합니다.`;
     }
     return `균형 있게 잘 드시고 있어요! 남은 칼로리 ${Math.max(0, remainKcal)} kcal 내에서 마무리하세요.`;
-  }, [nutritionRec, totals, settings.dailyCalorieGoal]);
+  }, [nutritionRec, totals, effectiveGoalKcal]);
 
   const openModalForSlot = (slot: MealSlot, mode: 'search' | 'ai_photo' | 'recipes' | 'favorites' = 'search') => {
     setTargetSlot(slot);
@@ -309,6 +343,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
       sodium: selectedFood.sodium ? Math.round(selectedFood.sodium * ratio) : undefined,
       source: selectedFood.source,
     });
+    // Cache API-discovered food offline so next time it needs 0 API calls!
+    onCacheDiscoveredFood(selectedFood);
     setSelectedFood(null);
     setModalOpen(false);
   };
@@ -538,10 +574,10 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setServings(1);
   };
 
-  const remainingKcal = settings.dailyCalorieGoal - totals.calories;
+  const remainingKcal = effectiveGoalKcal - totals.calories;
   const calPercent = Math.min(
     100,
-    Math.round((totals.calories / Math.max(1, settings.dailyCalorieGoal)) * 100)
+    Math.round((totals.calories / Math.max(1, effectiveGoalKcal)) * 100)
   );
 
   if (!activeCycle) {
@@ -606,9 +642,19 @@ export const MealsView: React.FC<MealsViewProps> = ({
             <p className="mt-1 text-2xl sm:text-3xl font-extrabold text-white">
               {totals.calories.toLocaleString()}
               <span className="ml-1 text-xs sm:text-sm font-medium text-slate-400">
-                / {settings.dailyCalorieGoal.toLocaleString()} kcal
+                / {effectiveGoalKcal.toLocaleString()} kcal
               </span>
             </p>
+            {isViewingActive && dynamicBudget.activityBonusKcal > 0 && (
+              <p className="mt-0.5 text-[10px] font-semibold text-teal-300">
+                기본 {settings.dailyCalorieGoal.toLocaleString()} + 활동 보정 +{dynamicBudget.activityBonusKcal} kcal ({dynamicBudget.reason})
+              </p>
+            )}
+            {settings.healthSync?.syncMealsToSamsungHealth && (
+              <p className="mt-0.5 text-[10px] text-sky-300">
+                🔄 삼성 헬스 식단 자동 역전송 켜짐
+              </p>
+            )}
           </div>
           <div className="text-right shrink-0">
             <span

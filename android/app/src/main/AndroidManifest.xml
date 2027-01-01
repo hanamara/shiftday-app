@@ -8,12 +8,22 @@
     <!-- Google Calendar Auto-Sync (for automatic Gemini Chat -> Google Calendar -> ShiftDay sync) -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
 
-    <!-- Android Health Connect Read-Only Permissions (Atflee -> Samsung Health -> Health Connect -> ShiftDay) -->
+    <!-- Android Health Connect Permissions (Atflee + Samsung Health + Galaxy Fit Phase 1-3) -->
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
     <uses-permission android:name="android.permission.health.READ_LEAN_BODY_MASS" />
     <uses-permission android:name="android.permission.health.READ_BASAL_METABOLIC_RATE" />
     <uses-permission android:name="android.permission.health.READ_HEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_HYDRATION" />
+    <uses-permission android:name="android.permission.health.WRITE_HYDRATION" />
+    <uses-permission android:name="android.permission.health.READ_NUTRITION" />
+    <uses-permission android:name="android.permission.health.WRITE_NUTRITION" />
 
     <!-- Package visibility for Health Connect & Samsung Health (Android 11+) -->
     <queries>

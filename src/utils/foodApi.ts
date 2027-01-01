@@ -18,12 +18,25 @@ function toNum(v: unknown): number {
 }
 
 /**
- * 로컬 내장 한국 음식 + 사용자 커스텀 음식 즉시 검색
+ * 로컬 내장 한국 음식(160+종) + 사용자 커스텀 + 삼성 헬스 기록 음식 + 영구 캐시 즉시 검색 (API 소모 0!)
  */
-export function searchLocalFoods(query: string, customFoods: FoodItem[]): FoodItem[] {
+export function searchLocalFoods(
+  query: string,
+  customFoods: FoodItem[],
+  extraOfflineFoods: FoodItem[] = []
+): FoodItem[] {
   const q = query.trim().toLowerCase();
-  const pool = [...customFoods, ...BUILTIN_KOREAN_FOODS];
-  if (!q) return pool.slice(0, 20);
+  const rawPool = [...customFoods, ...extraOfflineFoods, ...BUILTIN_KOREAN_FOODS];
+  const seen = new Set<string>();
+  const pool: FoodItem[] = [];
+  for (const item of rawPool) {
+    const k = `${item.name.toLowerCase()}-${item.calories}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      pool.push(item);
+    }
+  }
+  if (!q) return pool.slice(0, 24);
 
   return pool.filter((item) => {
     const haystack = `${item.name} ${item.brand ?? ''} ${item.category ?? ''} ${item.barcode ?? ''}`.toLowerCase();
@@ -202,12 +215,13 @@ export async function searchAllFoodSources(
   query: string,
   options: {
     customFoods: FoodItem[];
+    extraOfflineFoods?: FoodItem[];
     mfdsApiKey: string;
     includeOnline: boolean;
     signal?: AbortSignal;
   }
 ): Promise<FoodSearchResult> {
-  const local = searchLocalFoods(query, options.customFoods);
+  const local = searchLocalFoods(query, options.customFoods, options.extraOfflineFoods ?? []);
   const sourcesUsed: FoodSearchResult['sourcesUsed'] = ['builtin'];
   if (options.customFoods.length > 0) sourcesUsed.push('custom');
   const warnings: string[] = [];

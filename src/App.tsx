@@ -38,7 +38,7 @@ import {
 import {
   getHealthConnectStatus,
   isHealthConnectNativeAvailable,
-  readHealthConnectBodyComposition,
+  readFullHealthSnapshot,
 } from './utils/healthConnect';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -74,18 +74,17 @@ export function App() {
     setHealthSyncing(true);
     try {
       const st = await getHealthConnectStatus();
-      if (!st.available || !st.hasWeightPermission) return;
-      const snap = await readHealthConnectBodyComposition(90);
-      if (snap.weightKg !== undefined || snap.bodyFatPercent !== undefined) {
-        store.applyHealthConnectSnapshot(snap);
-      }
+      if (!st.available || st.grantedCount === 0) return;
+      const wakeMs = activeCycle ? new Date(activeCycle.wakeUpAt).getTime() : undefined;
+      const snap = await readFullHealthSnapshot(wakeMs, 90);
+      store.applyHealthConnectSnapshot(snap);
     } catch {
       // ignore transient errors
     } finally {
       syncingHealthRef.current = false;
       setHealthSyncing(false);
     }
-  }, [store.isHydrated, store.applyHealthConnectSnapshot, state.settings.healthSync?.enabled]);
+  }, [store.isHydrated, store.applyHealthConnectSnapshot, state.settings.healthSync?.enabled, activeCycle?.wakeUpAt]);
 
   // Auto-sync Atflee/Samsung Health via Health Connect on app launch & resume
   useEffect(() => {
@@ -350,7 +349,7 @@ export function App() {
             </div>
             <div className="min-w-0">
               <h1 className={`text-sm font-extrabold tracking-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.7</span>
+                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v3.0</span>
               </h1>
               <p className="text-[10px] text-slate-400 truncate">
                 {isSleeping
@@ -389,6 +388,16 @@ export function App() {
               onStartSleep={store.startSleep}
               onCancelSleep={store.cancelSleep}
               onAddAlarm={store.addAlarm}
+              onLogWaterIntake={store.logWaterIntake}
+              onDismissSuggestedWake={(iso) =>
+                store.updateSettings({
+                  healthSync: {
+                    enabled: state.settings.healthSync?.enabled ?? false,
+                    autoApplyCalorieGoal: state.settings.healthSync?.autoApplyCalorieGoal ?? true,
+                    dismissedSleepWakeIso: iso,
+                  },
+                })
+              }
               onNavigateTab={handleNavigateTab}
             />
           )}
@@ -446,6 +455,7 @@ export function App() {
               initialSlot={presetMealSlot}
               onConsumeInitialSlot={() => setPresetMealSlot(null)}
               onAddMealLog={store.addMealLog}
+              onCacheDiscoveredFood={store.cacheDiscoveredFood}
               onDeleteMealLog={store.deleteMealLog}
               onToggleFavoriteFood={store.toggleFavoriteFood}
               onAddCustomFood={store.addCustomFood}
@@ -474,6 +484,7 @@ export function App() {
           {activeTab === 'settings' && (
             <SettingsStatsView
               dayCycles={state.dayCycles}
+              activeCycleWakeMs={activeCycle ? new Date(activeCycle.wakeUpAt).getTime() : undefined}
               mealLogs={state.mealLogs}
               workplacesCount={state.workplaces.length}
               eventsCount={state.personalEvents.length}

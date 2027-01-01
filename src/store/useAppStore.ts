@@ -16,7 +16,11 @@ import type {
   Workplace,
 } from '../types';
 import { addHours, addMinutes, computeNutritionRecommendation, toLocalDateKey } from '../utils/rhythm';
-import type { BodyCompositionSnapshot } from '../utils/healthConnect';
+import {
+  writeMealToHealthConnect,
+  writeWaterToHealthConnect,
+  type FullHealthSnapshot,
+} from '../utils/healthConnect';
 import { DEFAULT_INSURANCE_OPTIONS } from '../utils/payroll';
 import { loadNativeApiKeysBackup, saveNativeApiKeysBackup } from '../utils/nativeAlarm';
 import {
@@ -40,6 +44,9 @@ export const DEFAULT_CALENDAR_SYNC: CalendarSyncSettings = {
 export const DEFAULT_HEALTH_SYNC: HealthSyncSettings = {
   enabled: false,
   autoApplyCalorieGoal: true,
+  dynamicCaloriesEnabled: true,
+  autoSuggestWakeFromSleep: true,
+  syncMealsToSamsungHealth: false,
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -987,6 +994,61 @@ export function useAppStore() {
     (log: Omit<MealLog, 'id'>) => {
       const created: MealLog = { ...log, id: generateId('meal') };
       commitState((prev) => ({ ...prev, mealLogs: [...prev.mealLogs, created] }));
+      // Phase 3: Optionally write ShiftDay meals back to Samsung Health via Health Connect!
+      if (latestStateRef.current.settings.healthSync?.syncMealsToSamsungHealth) {
+        void writeMealToHealthConnect(created);
+      }
+    },
+    [commitState]
+  );
+
+  const cacheDiscoveredFood = useCallback(
+    (food: FoodItem) => {
+      if (food.source === 'builtin' || food.source === 'recipe') return;
+      commitState((prev) => {
+        const curHealth = prev.settings.healthSync ?? { ...DEFAULT_HEALTH_SYNC };
+        const existing = curHealth.cachedSearchFoods ?? [];
+        const dup = existing.some(
+          (f) => f.name.toLowerCase() === food.name.toLowerCase() && f.calories === food.calories
+        );
+        if (dup) return prev;
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            healthSync: {
+              ...curHealth,
+              cachedSearchFoods: [food, ...existing].slice(0, 120),
+            },
+          },
+        };
+      });
+    },
+    [commitState]
+  );
+
+  const logWaterIntake = useCallback(
+    (amountMl: number) => {
+      const delta = Math.max(50, Math.min(2000, Math.round(amountMl)));
+      commitState((prev) => {
+        const curHealth = prev.settings.healthSync ?? { ...DEFAULT_HEALTH_SYNC };
+        const cycleId = prev.activeCycleId ?? 'default';
+        const prevLocal = curHealth.localWaterCycleId === cycleId ? (curHealth.localWaterFallbackMl ?? 0) : 0;
+        const baseToday = Math.max(curHealth.todayWaterMl ?? 0, prevLocal);
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            healthSync: {
+              ...curHealth,
+              todayWaterMl: baseToday + delta,
+              localWaterCycleId: cycleId,
+              localWaterFallbackMl: baseToday + delta,
+            },
+          },
+        };
+      });
+      void writeWaterToHealthConnect(delta);
     },
     [commitState]
   );
@@ -1128,7 +1190,7 @@ export function useAppStore() {
   );
 
   const applyHealthConnectSnapshot = useCallback(
-    (snapshot: BodyCompositionSnapshot) => {
+    (snapshot: FullHealthSnapshot) => {
       commitState((prev) => {
         const curHealth = prev.settings.healthSync ?? { ...DEFAULT_HEALTH_SYNC };
         const nextProfile = {
@@ -1144,6 +1206,10 @@ export function useAppStore() {
           autoApply && (snapshot.weightKg !== undefined || snapshot.bodyFatPercent !== undefined)
             ? computeNutritionRecommendation(nextProfile).targetCalories
             : prev.settings.dailyCalorieGoal;
+
+        const cycleId = prev.activeCycleId ?? 'default';
+        const localWater = curHealth.localWaterCycleId === cycleId ? (curHealth.localWaterFallbackMl ?? 0) : 0;
+        const mergedWaterMl = Math.max(snapshot.waterMlToday ?? 0, localWater);
 
         return {
           ...prev,
@@ -1161,6 +1227,25 @@ export function useAppStore() {
               latestSourceApp: snapshot.sourceAppLabel ?? curHealth.latestSourceApp,
               weightHistory:
                 snapshot.history.length > 0 ? snapshot.history : curHealth.weightHistory,
+              bodyFatHistory:
+                snapshot.bodyFatHistory.length > 0 ? snapshot.bodyFatHistory : curHealth.bodyFatHistory,
+              todaySteps: snapshot.stepsToday,
+              todayActiveKcal: snapshot.activeKcalToday,
+              todayExercises: snapshot.exercisesToday,
+              dailyStepsHistory:
+                snapshot.dailyStepsHistory.length > 0
+                  ? snapshot.dailyStepsHistory
+                  : curHealth.dailyStepsHistory,
+              sleepSessions:
+                snapshot.sleepSessions.length > 0
+                  ? snapshot.sleepSessions
+                  : curHealth.sleepSessions,
+              latestRhrBpm: snapshot.latestRhrBpm ?? curHealth.latestRhrBpm,
+              baselineRhrBpm: snapshot.baselineRhrBpm ?? curHealth.baselineRhrBpm,
+              latestRhrAt: snapshot.latestRhrAt ?? curHealth.latestRhrAt,
+              todayWaterMl: mergedWaterMl,
+              samsungFoods:
+                snapshot.samsungFoods.length > 0 ? snapshot.samsungFoods : curHealth.samsungFoods,
             },
           },
         };
@@ -1246,6 +1331,8 @@ export function useAppStore() {
     deletePersonalEvent,
     syncGoogleCalendarEvents,
     addMealLog,
+    cacheDiscoveredFood,
+    logWaterIntake,
     deleteMealLog,
     toggleFavoriteFood,
     addCustomFood,
