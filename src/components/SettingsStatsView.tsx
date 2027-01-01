@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -7,6 +7,7 @@ import {
   Download,
   KeyRound,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sliders,
@@ -23,6 +24,12 @@ import {
 } from '../utils/rhythm';
 import { searchMfdsFoods } from '../utils/foodApi';
 import { analyzeNutritionFromProductName } from '../utils/aiNutrition';
+import {
+  checkForAppUpdate,
+  getInstalledAppVersion,
+  type AppVersionInfo,
+  type UpdateCheckResult,
+} from '../utils/appUpdater';
 
 interface SettingsStatsViewProps {
   dayCycles: DayCycle[];
@@ -33,6 +40,7 @@ interface SettingsStatsViewProps {
   onImportJson: (json: string) => boolean;
   onResetEmpty: () => void;
   onResetSample: () => void;
+  onFoundUpdate?: (info: UpdateCheckResult) => void;
 }
 
 export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
@@ -44,8 +52,33 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
   onImportJson,
   onResetEmpty,
   onResetSample,
+  onFoundUpdate,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [appVersion, setAppVersion] = useState<AppVersionInfo>({ versionCode: 0, versionName: 'Web' });
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    void getInstalledAppVersion().then(setAppVersion);
+  }, []);
+
+  const handleManualUpdateCheck = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await checkForAppUpdate();
+      if (!res.isNative) {
+        showNotice('웹 미리보기 환경입니다. 안드로이드 앱에서 자동 업데이트가 동작합니다.');
+      } else if (res.hasUpdate) {
+        onFoundUpdate?.(res);
+      } else if (res.error) {
+        showNotice(`업데이트 확인 실패: ${res.error}`);
+      } else {
+        showNotice(`현재 최신 버전(v${res.current.versionName})을 사용 중입니다!`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const [mfdsDraft, setMfdsDraft] = useState(settings.mfdsApiKey);
   const [mfdsStatus, setMfdsStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -480,6 +513,26 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
               className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-white"
             />
           </div>
+        </div>
+      </section>
+
+      {/* App Version & Manual Auto-Update Check */}
+      <section className="rounded-2xl border border-indigo-500/30 bg-slate-900/80 p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold text-white">앱 자동 업데이트</p>
+            <p className="text-[11px] text-slate-400">
+              현재 버전: <span className="font-mono text-indigo-300">v{appVersion.versionName}</span> (빌드 #{appVersion.versionCode}) · 앱 실행 시 자동 확인
+            </p>
+          </div>
+          <button
+            onClick={handleManualUpdateCheck}
+            disabled={checkingUpdate}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            {checkingUpdate ? '확인중' : '업데이트 확인'}
+          </button>
         </div>
       </section>
 

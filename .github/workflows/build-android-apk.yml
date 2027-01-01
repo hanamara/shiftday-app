@@ -64,10 +64,20 @@ jobs:
           cd android
           ./gradlew assembleRelease
 
-      - name: Prepare APK filename
+      - name: Prepare APK filename & version.json for In-App Auto-Updater
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk ShiftDay-android.apk
           rm -f android/app/release-keystore.jks
+          VERSION_CODE=$((GITHUB_RUN_NUMBER + 1))
+          VERSION_NAME="2.1.${VERSION_CODE}"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          jq -n \
+            --argjson code "$VERSION_CODE" \
+            --arg name "$VERSION_NAME" \
+            --arg url "https://github.com/hanamara/shiftday-app/releases/download/latest/ShiftDay-android.apk" \
+            --arg notes "$COMMIT_MSG" \
+            '{versionCode: $code, versionName: $name, apkUrl: $url, notes: $notes}' > version.json
+          cat version.json
           ls -lh ShiftDay-android.apk
 
       - name: Upload APK artifact
@@ -77,20 +87,16 @@ jobs:
           path: ShiftDay-android.apk
           retention-days: 30
 
-      - name: Publish latest signed APK to GitHub Releases
+      - name: Publish latest signed APK & version.json to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: ShiftDay Android APK (Latest v2)
+          name: ShiftDay Android APK (Latest v2.1)
           body: |
-            ## 📱 ShiftDay v2 최신 서명 설치 파일
-            고정 서명 키로 빌드되어, **v2 설치 이후부터는 업데이트 시 기존 앱을 지우지 않고 그대로 덮어쓰기 설치**되어 API 키·알바·레시피·식단 데이터가 모두 유지됩니다!
-
-            ### v2 주요 업그레이드
-            - **알바·월급**: 단발성 vs 규칙적 고정 근무(퇴사 전까지 매달 자동 계산), 5인 이상/미만 야간수당, 주휴수당 자동, **2027년 4대보험(국민연금 5.0% · 건강보험 3.595% · 장기요양 13.9% · 고용보험 1.0%)** 및 3.3% 세금 공제 명세
-            - **알람 기상 미션**: 잠금화면에서 **전기기사 실기 Anki 스타일 객관식 퀴즈** (모름/오답 시 해설 + 새 문제 출제, 맞출 때까지 알람 유지!)
-            - **식단·칼로리**: 성별/연령/체중/목표 기반 맞춤 영양 추천 + **사진/제품명 AI 영양성분 분석(Gemini 무료 키)** + **나만의 요리 레시피 & 자주 먹는 제품 보관함**
-            - **API 키 이중 보호**: 고정 서명키 + Android 네이티브 `SharedPreferences` 백업
-          files: ShiftDay-android.apk
+            ## 📱 ShiftDay v2.1 최신 서명 설치 파일 (인앱 자동 업데이트 지원!)
+            고정 서명 키 + **인앱 자동 업데이트**가 내장되어 있어, 이 버전을 한 번 설치해 두시면 앞으로 새 버전이 나올 때마다 앱을 켤 때 자동으로 알려주고 앱 안에서 원터치로 업데이트됩니다! (API 키·데이터 100% 보존)
+          files: |
+            ShiftDay-android.apk
+            version.json
           make_latest: true
           overwrite_files: true

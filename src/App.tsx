@@ -23,6 +23,8 @@ import { MealsView } from './components/MealsView';
 import { AlarmsView } from './components/AlarmsView';
 import { SettingsStatsView } from './components/SettingsStatsView';
 import { AlarmRingingModal } from './components/AlarmRingingModal';
+import { UpdateModal } from './components/UpdateModal';
+import { checkForAppUpdate, type UpdateCheckResult } from './utils/appUpdater';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.FC<{ className?: string }> }> = [
   { key: 'today', label: '오늘', icon: Sun },
@@ -40,6 +42,20 @@ export function App() {
   const [presetMealSlot, setPresetMealSlot] = useState<MealSlot | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
   const [ringingAlarm, setRingingAlarm] = useState<Alarm | null>(null);
+  const [updateModalInfo, setUpdateModalInfo] = useState<UpdateCheckResult | null>(null);
+
+  // Automatic update check on app launch (Android native)
+  useEffect(() => {
+    let active = true;
+    void checkForAppUpdate().then((res) => {
+      if (active && res.hasUpdate) {
+        setUpdateModalInfo(res);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // 1-second live clock
   useEffect(() => {
@@ -306,6 +322,7 @@ export function App() {
               onImportJson={store.importDataJson}
               onResetEmpty={store.resetToEmpty}
               onResetSample={store.resetToSample}
+              onFoundUpdate={(info) => setUpdateModalInfo(info)}
             />
           )}
         </main>
@@ -336,6 +353,14 @@ export function App() {
           </div>
         </nav>
       </div>
+
+      {/* In-App Auto-Update Modal */}
+      {updateModalInfo && (
+        <UpdateModal
+          updateInfo={updateModalInfo}
+          onClose={() => setUpdateModalInfo(null)}
+        />
+      )}
 
       {/* Ringing Alarm Overlay (Web / Preview Mission) */}
       {ringingAlarm && (
