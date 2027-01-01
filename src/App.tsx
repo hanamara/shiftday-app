@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
   Briefcase,
@@ -30,6 +30,11 @@ import {
   listenIncomingSchedule,
   type IncomingSchedulePayload,
 } from './utils/incomingSchedule';
+import {
+  fetchGoogleCalendarEvents,
+  getCalendarPermissionStatus,
+  isGoogleCalendarSyncAvailable,
+} from './utils/googleCalendarSync';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.FC<{ className?: string }> }> = [
   { key: 'today', label: '오늘', icon: Sun },
@@ -50,6 +55,53 @@ export function App() {
   const [ringingIsTest, setRingingIsTest] = useState(false);
   const [updateModalInfo, setUpdateModalInfo] = useState<UpdateCheckResult | null>(null);
   const [incomingSchedule, setIncomingSchedule] = useState<IncomingSchedulePayload | null>(null);
+  const [calendarSyncing, setCalendarSyncing] = useState(false);
+
+  const syncingCalRef = useRef(false);
+  const runGoogleCalendarSync = useCallback(async () => {
+    if (!isGoogleCalendarSyncAvailable()) return 0;
+    if (!store.isHydrated) return 0;
+    if (!state.settings.calendarSync?.enabled) return 0;
+    if (syncingCalRef.current) return 0;
+
+    syncingCalRef.current = true;
+    setCalendarSyncing(true);
+    try {
+      const granted = await getCalendarPermissionStatus();
+      if (!granted) return 0;
+      const selectedIds = state.settings.calendarSync?.selectedCalendarIds ?? [];
+      const res = await fetchGoogleCalendarEvents(selectedIds, new Date());
+      store.syncGoogleCalendarEvents(res.events, res.rangeStartMs, res.rangeEndMs);
+      return res.events.length;
+    } catch {
+      return 0;
+    } finally {
+      syncingCalRef.current = false;
+      setCalendarSyncing(false);
+    }
+  }, [
+    store.isHydrated,
+    store.syncGoogleCalendarEvents,
+    state.settings.calendarSync?.enabled,
+    state.settings.calendarSync?.selectedCalendarIds,
+  ]);
+
+  // Auto-sync Google Calendar on app launch & resume (so Gemini Chat -> Google Calendar reflects automatically!)
+  useEffect(() => {
+    if (!store.isHydrated || !state.settings.calendarSync?.enabled) return;
+    void runGoogleCalendarSync();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runGoogleCalendarSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [store.isHydrated, state.settings.calendarSync?.enabled, runGoogleCalendarSync]);
 
   // Listen for shared schedules / deep links from the installed Gemini app
   useEffect(() => {
@@ -97,20 +149,23 @@ export function App() {
     return expandShiftsInRange(start, end, state.shifts, state.recurringRules, state.workplaces);
   }, [now.getFullYear(), now.getMonth(), now.getDate(), state.shifts, state.recurringRules, state.workplaces]);
 
-  // Sync alarms to Android native AlarmManager whenever alarms change
+  // Sync alarms to Android native AlarmManager whenever alarms change (after hydration)
   useEffect(() => {
-    if (!isAndroidNative()) return;
+    if (!isAndroidNative() || !store.isHydrated) return;
     void syncNativeAlarms(state.alarms);
-  }, [state.alarms]);
+  }, [state.alarms, store.isHydrated]);
 
-  // Pick up wake-up timestamp if user dismissed lock-screen alarm with "Start Day"
+  // Pick up wake-up timestamp ONLY after hydration and ONLY if recent (< 18h)
   useEffect(() => {
-    if (!isAndroidNative()) return;
+    if (!isAndroidNative() || !store.isHydrated) return;
     const checkPendingWake = async () => {
       const pending = await consumeNativePendingWakeUp();
       if (pending && pending.wakeUpAtMs > 0) {
-        store.startNewDay(new Date(pending.wakeUpAtMs));
-        setActiveTab('today');
+        const ageMs = Date.now() - pending.wakeUpAtMs;
+        if (ageMs >= -60_000 && ageMs <= 18 * 3600 * 1000) {
+          store.startNewDay(new Date(pending.wakeUpAtMs));
+          setActiveTab('today');
+        }
       }
     };
     void checkPendingWake();
@@ -125,7 +180,7 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', checkPendingWake);
     };
-  }, [store.startNewDay]);
+  }, [store.isHydrated, store.startNewDay]);
 
   // Web-only alarm trigger watcher
   useEffect(() => {
@@ -231,27 +286,27 @@ export function App() {
 
   return (
     <div
-      className={`min-h-screen transition-colors ${
+      className={`min-h-screen w-full overflow-x-hidden transition-colors ${
         isLight ? 'bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'
       }`}
     >
-      <div className="mx-auto flex min-h-screen max-w-lg flex-col">
+      <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col overflow-x-hidden">
         {/* Top Bar */}
         <header
-          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 0.875rem)' }}
-          className={`sticky top-0 z-30 flex items-center justify-between px-4 pb-3.5 backdrop-blur-md border-b ${
+          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 0.75rem)' }}
+          className={`sticky top-0 z-30 flex items-center justify-between gap-2 px-3.5 sm:px-4 pb-3 backdrop-blur-md border-b ${
             isLight ? 'bg-white/85 border-slate-200' : 'bg-slate-950/85 border-slate-800/80'
           }`}
         >
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 text-amber-300 shadow-md shadow-indigo-950/40">
-              {isSleeping ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 text-amber-300 shadow-md shadow-indigo-950/40">
+              {isSleeping ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
             </div>
-            <div>
-              <h1 className={`text-sm font-extrabold tracking-tight ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2</span>
+            <div className="min-w-0">
+              <h1 className={`text-sm font-extrabold tracking-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.4</span>
               </h1>
-              <p className="text-[10px] text-slate-400">
+              <p className="text-[10px] text-slate-400 truncate">
                 {isSleeping
                   ? '수면 모드 진행 중'
                   : activeCycle
@@ -261,7 +316,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="text-right">
+          <div className="text-right shrink-0">
             <p className={`text-sm font-bold font-mono ${isLight ? 'text-slate-800' : 'text-slate-100'}`}>
               {formatTime(now)}
             </p>
@@ -272,7 +327,7 @@ export function App() {
         </header>
 
         {/* Main Scrollable Content */}
-        <main className="flex-1 px-4 pt-4 pb-24">
+        <main className="flex-1 w-full min-w-0 px-3.5 sm:px-4 pt-3.5 pb-24">
           {activeTab === 'today' && (
             <TodayView
               now={now}
@@ -299,6 +354,19 @@ export function App() {
               recurringRules={state.recurringRules}
               shifts={state.shifts}
               personalEvents={state.personalEvents}
+              calendarSyncSettings={state.settings.calendarSync}
+              calendarSyncing={calendarSyncing}
+              onUpdateCalendarSync={(patch) =>
+                store.updateSettings({
+                  calendarSync: {
+                    enabled: state.settings.calendarSync?.enabled ?? false,
+                    selectedCalendarIds: state.settings.calendarSync?.selectedCalendarIds ?? [],
+                    ...patch,
+                  },
+                })
+              }
+              onSyncGoogleCalendarNow={runGoogleCalendarSync}
+              onSyncGoogleCalendarEvents={store.syncGoogleCalendarEvents}
               incomingSchedulePayload={incomingSchedule}
               onConsumeIncomingSchedule={() => setIncomingSchedule(null)}
               onAddWorkplace={store.addWorkplace}
@@ -321,6 +389,7 @@ export function App() {
             <MealsView
               now={now}
               activeCycle={activeCycle}
+              dayCycles={state.dayCycles}
               shifts={activeWindowShifts}
               workplaces={state.workplaces}
               mealLogs={state.mealLogs}
@@ -360,6 +429,10 @@ export function App() {
             <SettingsStatsView
               dayCycles={state.dayCycles}
               mealLogs={state.mealLogs}
+              workplacesCount={state.workplaces.length}
+              eventsCount={state.personalEvents.length}
+              lastNativeSavedAt={store.lastNativeSavedAt}
+              onForceBackupNow={store.flushNow}
               settings={state.settings}
               onUpdateSettings={store.updateSettings}
               onExportJson={store.exportDataJson}
@@ -378,19 +451,19 @@ export function App() {
             isLight ? 'bg-white/90 border-slate-200' : 'bg-slate-950/90 border-slate-800'
           }`}
         >
-          <div className="mx-auto grid max-w-lg grid-cols-5 px-2 py-2">
+          <div className="mx-auto grid max-w-lg grid-cols-5 px-1.5 py-2">
             {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
               const active = activeTab === key;
               return (
                 <button
                   key={key}
                   onClick={() => setActiveTab(key)}
-                  className={`flex flex-col items-center justify-center gap-1 rounded-2xl py-1.5 transition ${
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 transition ${
                     active ? 'text-indigo-400 font-bold' : 'text-slate-500 hover:text-slate-300'
                   }`}
                 >
                   <Icon className={`h-5 w-5 ${active ? 'scale-110 transition-transform' : ''}`} />
-                  <span className="text-[10px]">{label}</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{label}</span>
                 </button>
               );
             })}
@@ -398,10 +471,11 @@ export function App() {
         </nav>
       </div>
 
-      {/* In-App Auto-Update Modal */}
+      {/* In-App Auto-Update Modal (flushes full AppState to native disk BEFORE installing!) */}
       {updateModalInfo && (
         <UpdateModal
           updateInfo={updateModalInfo}
+          onBeforeInstall={store.flushNow}
           onClose={() => setUpdateModalInfo(null)}
         />
       )}

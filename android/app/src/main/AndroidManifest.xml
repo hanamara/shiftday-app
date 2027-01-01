@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Google Calendar Auto-Sync (for automatic Gemini Chat -> Google Calendar -> ShiftDay sync) -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
     <!-- Native Lock-screen & Silent-mode Bypass Alarm Permissions -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />

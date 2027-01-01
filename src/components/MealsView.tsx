@@ -3,6 +3,8 @@ import {
   Briefcase,
   Camera,
   ChefHat,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Database,
   Flame,
@@ -53,6 +55,7 @@ import { NutritionProfileEditor } from './NutritionProfileEditor';
 interface MealsViewProps {
   now: Date;
   activeCycle: DayCycle | null;
+  dayCycles: DayCycle[];
   shifts: WorkShift[];
   workplaces: Workplace[];
   mealLogs: MealLog[];
@@ -92,6 +95,7 @@ const SOURCE_BADGE: Record<FoodItem['source'], { text: string; cls: string }> = 
 export const MealsView: React.FC<MealsViewProps> = ({
   now,
   activeCycle,
+  dayCycles,
   shifts,
   workplaces,
   mealLogs,
@@ -112,6 +116,21 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onStartNewDay,
 }) => {
   const [showProfilePanel, setShowProfilePanel] = useState(false);
+  const [viewingCycleId, setViewingCycleId] = useState<string | null>(activeCycle?.id ?? null);
+
+  useEffect(() => {
+    setViewingCycleId(activeCycle?.id ?? null);
+  }, [activeCycle?.id]);
+
+  const viewingCycleIndex = useMemo(() => {
+    if (dayCycles.length === 0) return -1;
+    const idx = dayCycles.findIndex((c) => c.id === viewingCycleId);
+    return idx >= 0 ? idx : dayCycles.length - 1;
+  }, [dayCycles, viewingCycleId]);
+
+  const viewedCycle =
+    viewingCycleIndex >= 0 ? dayCycles[viewingCycleIndex] : activeCycle;
+  const isViewingActive = Boolean(viewedCycle && activeCycle && viewedCycle.id === activeCycle.id);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [targetSlot, setTargetSlot] = useState<MealSlot>('breakfast');
@@ -212,8 +231,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
   );
 
   const mealSchedule = useMemo(
-    () => (activeCycle ? buildMealSchedule(activeCycle, settings, shifts, workplaces) : []),
-    [activeCycle, settings, shifts, workplaces]
+    () => (viewedCycle ? buildMealSchedule(viewedCycle, settings, shifts, workplaces) : []),
+    [viewedCycle, settings, shifts, workplaces]
   );
 
   const scheduleBySlot = useMemo(
@@ -222,8 +241,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
   );
 
   const activeLogs = useMemo(
-    () => (activeCycle ? mealLogs.filter((m) => m.dayCycleId === activeCycle.id) : []),
-    [activeCycle, mealLogs]
+    () => (viewedCycle ? mealLogs.filter((m) => m.dayCycleId === viewedCycle.id) : []),
+    [viewedCycle, mealLogs]
   );
 
   const totals = useMemo(
@@ -267,10 +286,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
   };
 
   const confirmAddFood = () => {
-    if (!selectedFood || !activeCycle) return;
+    const targetCycle = viewedCycle ?? activeCycle;
+    if (!selectedFood || !targetCycle) return;
     const ratio = Math.max(0.1, Number(servings) || 1);
     onAddMealLog({
-      dayCycleId: activeCycle.id,
+      dayCycleId: targetCycle.id,
       slot: targetSlot,
       eatenAt: new Date().toISOString(),
       foodName: selectedFood.name,
@@ -538,22 +558,54 @@ export const MealsView: React.FC<MealsViewProps> = ({
   return (
     <div className="space-y-4 pb-6">
       {/* Calorie & Personalized Nutrition Dashboard */}
-      <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-emerald-950/35 to-slate-900 border border-emerald-500/25 p-5 shadow-xl">
-        <div className="flex items-center justify-between">
-          <div>
+      <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-emerald-950/35 to-slate-900 border border-emerald-500/25 p-4 sm:p-5 shadow-xl">
+        {/* Day Cycle Switcher so previous days' meals are always accessible */}
+        {dayCycles.length > 1 && viewedCycle && (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-slate-950/70 border border-slate-800 px-2.5 py-1.5 text-[11px]">
+            <button
+              type="button"
+              disabled={viewingCycleIndex <= 0}
+              onClick={() => setViewingCycleId(dayCycles[viewingCycleIndex - 1].id)}
+              className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 disabled:opacity-30"
+              aria-label="이전 하루 보기"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <div className="text-center min-w-0">
+              <span className={`font-bold ${isViewingActive ? 'text-emerald-300' : 'text-amber-300'}`}>
+                {isViewingActive ? '현재 하루' : '이전 기록'}{' '}
+              </span>
+              <span className="text-slate-400">
+                ({new Date(viewedCycle.wakeUpAt).getMonth() + 1}/{new Date(viewedCycle.wakeUpAt).getDate()} 기상 {formatTime(viewedCycle.wakeUpAt)})
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={viewingCycleIndex >= dayCycles.length - 1}
+              onClick={() => setViewingCycleId(dayCycles[viewingCycleIndex + 1].id)}
+              className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 disabled:opacity-30"
+              aria-label="다음 하루 보기"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-start justify-between gap-2 flex-wrap">
+          <div className="min-w-0">
             <p className="text-xs text-slate-400 flex items-center gap-1">
-              <Flame className="h-3.5 w-3.5 text-emerald-400" /> 나의 하루 섭취 칼로리
+              <Flame className="h-3.5 w-3.5 text-emerald-400 shrink-0" /> 나의 하루 섭취 칼로리
             </p>
-            <p className="mt-1 text-3xl font-extrabold text-white">
+            <p className="mt-1 text-2xl sm:text-3xl font-extrabold text-white">
               {totals.calories.toLocaleString()}
-              <span className="ml-1.5 text-sm font-medium text-slate-400">
+              <span className="ml-1 text-xs sm:text-sm font-medium text-slate-400">
                 / {settings.dailyCalorieGoal.toLocaleString()} kcal
               </span>
             </p>
           </div>
-          <div className="text-right">
+          <div className="text-right shrink-0">
             <span
-              className={`inline-block rounded-full px-2.5 py-1 text-xs font-bold ${
+              className={`inline-block rounded-full px-2.5 py-1 text-[11px] font-bold ${
                 remainingKcal >= 0
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : 'bg-rose-500/20 text-rose-300'
@@ -564,7 +616,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 : `${Math.abs(remainingKcal).toLocaleString()} kcal 초과`}
             </span>
             <p className="mt-1 text-[10px] text-slate-400">
-              기상 {formatTime(activeCycle.wakeUpAt)} 기준
+              기상 {formatTime((viewedCycle ?? activeCycle).wakeUpAt)} 기준
             </p>
           </div>
         </div>
@@ -632,18 +684,18 @@ export const MealsView: React.FC<MealsViewProps> = ({
       </section>
 
       {/* Quick Action Bar: Photo/AI Product + My Recipes */}
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-2">
         <button
           onClick={() => openModalForSlot('lunch', 'ai_photo')}
-          className="flex items-center justify-center gap-1.5 rounded-2xl border border-purple-500/35 bg-purple-950/30 py-3 px-3 text-xs font-bold text-purple-200 hover:bg-purple-950/50 transition"
+          className="flex items-center justify-center gap-1 rounded-2xl border border-purple-500/35 bg-purple-950/30 py-3 px-2 text-[11px] font-bold text-purple-200 hover:bg-purple-950/50 transition whitespace-nowrap"
         >
-          <Camera className="h-4 w-4 text-purple-400" /> 사진 · 제품명 AI 분석
+          <Camera className="h-4 w-4 text-purple-400 shrink-0" /> 사진 · 제품명 분석
         </button>
         <button
           onClick={() => openModalForSlot('lunch', 'recipes')}
-          className="flex items-center justify-center gap-1.5 rounded-2xl border border-amber-500/35 bg-amber-950/25 py-3 px-3 text-xs font-bold text-amber-200 hover:bg-amber-950/40 transition"
+          className="flex items-center justify-center gap-1 rounded-2xl border border-amber-500/35 bg-amber-950/25 py-3 px-2 text-[11px] font-bold text-amber-200 hover:bg-amber-950/40 transition whitespace-nowrap"
         >
-          <ChefHat className="h-4 w-4 text-amber-400" /> 내 레시피 · 제품 ({recipes.length + customFoods.length})
+          <ChefHat className="h-4 w-4 text-amber-400 shrink-0" /> 내 레시피 ({recipes.length + customFoods.length})
         </button>
       </div>
 
@@ -732,12 +784,12 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
       {/* Modal: Unified Food Search + AI Photo/Name + Recipes + Favorites */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 backdrop-blur-sm">
-          <div className="flex max-h-[92vh] w-full max-w-md flex-col rounded-3xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-2.5 sm:p-3 backdrop-blur-sm">
+          <div className="flex max-h-[92vh] w-full max-w-[calc(100vw-1.25rem)] sm:max-w-md flex-col rounded-3xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <span className="text-base">{SLOT_META[targetSlot].emoji}</span>
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-base shrink-0">{SLOT_META[targetSlot].emoji}</span>
                 <select
                   value={targetSlot}
                   onChange={(e) => setTargetSlot(e.target.value as MealSlot)}
@@ -750,13 +802,13 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   ))}
                 </select>
               </div>
-              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white shrink-0">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             {/* 4 Mode Tabs */}
-            <div className="grid grid-cols-4 gap-1 bg-slate-950 p-1.5 mx-3.5 mt-3 rounded-2xl text-[11px] font-semibold">
+            <div className="grid grid-cols-4 gap-1 bg-slate-950 p-1 mx-3 mt-2.5 rounded-2xl text-[10px] font-semibold">
               {[
                 { key: 'search' as const, label: '통합검색' },
                 { key: 'ai_photo' as const, label: '📸 사진/AI' },
@@ -769,7 +821,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     setSearchMode(t.key);
                     setSelectedFood(null);
                   }}
-                  className={`rounded-xl py-2 transition ${
+                  className={`rounded-xl py-2 px-0.5 whitespace-nowrap transition ${
                     searchMode === t.key
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-400 hover:text-slate-200'
@@ -964,21 +1016,21 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       먼저 무료 오프라인 OCR · 무료 DB로 추출합니다. 마음에 안 들 때만 아래에서 직접 수정하거나 Gemini flash-lite를 쓰세요.
                     </p>
 
-                    <div className="flex gap-1.5">
+                    <div className="flex gap-1.5 w-full min-w-0">
                       <input
                         type="text"
                         value={aiProductHint}
                         onChange={(e) => setAiProductHint(e.target.value)}
-                        placeholder="제품명 입력 (예: 빙그레 바나나맛우유)"
-                        className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none"
+                        placeholder="제품명 (예: 바나나맛우유)"
+                        className="flex-1 min-w-0 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white outline-none"
                       />
                       <button
                         type="button"
                         disabled={aiLoading}
                         onClick={handleFirstPassByProductName}
-                        className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-2 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
                       >
-                        <Search className="h-3.5 w-3.5" /> 1차 무료 찾기
+                        <Search className="h-3.5 w-3.5 shrink-0" /> 1차 찾기
                       </button>
                     </div>
 
@@ -987,17 +1039,17 @@ export const MealsView: React.FC<MealsViewProps> = ({
                         type="button"
                         disabled={aiLoading}
                         onClick={() => cameraInputRef.current?.click()}
-                        className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                        className="flex items-center justify-center gap-1 rounded-xl bg-indigo-600 py-2.5 px-2 text-[11px] font-bold text-white hover:bg-indigo-500 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <Camera className="h-4 w-4" /> 영양성분표 촬영 (무료 OCR)
+                        <Camera className="h-3.5 w-3.5 shrink-0" /> 영양표 촬영 (OCR)
                       </button>
                       <button
                         type="button"
                         disabled={aiLoading}
                         onClick={() => galleryInputRef.current?.click()}
-                        className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                        className="flex items-center justify-center gap-1 rounded-xl bg-slate-800 py-2.5 px-2 text-[11px] font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <ImageIcon className="h-4 w-4" /> 앨범 선택 (무료 OCR)
+                        <ImageIcon className="h-3.5 w-3.5 shrink-0" /> 앨범 선택 (OCR)
                       </button>
                       <input
                         ref={cameraInputRef}
@@ -1134,22 +1186,22 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-5 gap-1.5">
+                    <div className="grid grid-cols-3 gap-2">
                       {[
-                        { label: '탄수(g)', val: cfCarbs, set: setCfCarbs },
-                        { label: '단백(g)', val: cfProtein, set: setCfProtein },
+                        { label: '탄수화물(g)', val: cfCarbs, set: setCfCarbs },
+                        { label: '단백질(g)', val: cfProtein, set: setCfProtein },
                         { label: '지방(g)', val: cfFat, set: setCfFat },
                         { label: '당류(g)', val: cfSugar, set: setCfSugar },
-                        { label: '나트륨', val: cfSodium, set: setCfSodium },
+                        { label: '나트륨(mg)', val: cfSodium, set: setCfSodium },
                       ].map((f) => (
-                        <div key={f.label}>
-                          <label className="text-[10px] text-slate-400">{f.label}</label>
+                        <div key={f.label} className="min-w-0">
+                          <label className="text-[10px] text-slate-400 block truncate">{f.label}</label>
                           <input
                             type="number"
                             step={0.5}
                             value={f.val}
                             onChange={(e) => f.set(Number(e.target.value))}
-                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1.5 text-[11px] text-white"
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
                           />
                         </div>
                       ))}

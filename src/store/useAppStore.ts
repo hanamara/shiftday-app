@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   Alarm,
   AppState,
+  CalendarSyncSettings,
   DayCycle,
   FoodItem,
   MealLog,
@@ -16,12 +17,23 @@ import type {
 import { addHours, addMinutes, toLocalDateKey } from '../utils/rhythm';
 import { DEFAULT_INSURANCE_OPTIONS } from '../utils/payroll';
 import { loadNativeApiKeysBackup, saveNativeApiKeysBackup } from '../utils/nativeAlarm';
+import {
+  isNativeStateStorageAvailable,
+  loadNativeAppState,
+  saveNativeAppState,
+} from '../utils/nativeStateStorage';
 
 const STORAGE_KEY = 'shiftday_app_state_v1';
+const CURRENT_SCHEMA_VERSION = 4;
 
 export function generateId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
+
+export const DEFAULT_CALENDAR_SYNC: CalendarSyncSettings = {
+  enabled: false,
+  selectedCalendarIds: [],
+};
 
 export const DEFAULT_SETTINGS: UserSettings = {
   targetSleepHours: 7.5,
@@ -48,6 +60,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     activityFactor: 1.375,
     goal: 'maintain',
   },
+  calendarSync: { ...DEFAULT_CALENDAR_SYNC },
 };
 
 export function createSampleState(now: Date = new Date()): AppState {
@@ -234,6 +247,11 @@ export function createSampleState(now: Date = new Date()): AppState {
     alarms,
     quizProgress: { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: DEFAULT_SETTINGS,
+    meta: {
+      updatedAt: 0,
+      isSample: true,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    },
   };
 }
 
@@ -252,6 +270,11 @@ export function createEmptyState(): AppState {
     alarms: [],
     quizProgress: { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: DEFAULT_SETTINGS,
+    meta: {
+      updatedAt: Date.now(),
+      isSample: false,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    },
   };
 }
 
@@ -303,88 +326,333 @@ function migrateAlarm(a: Partial<Alarm>): Alarm {
   };
 }
 
-function loadState(): AppState {
+function looksLikeUntouchedSample(parsed: Partial<AppState>): boolean {
+  if (parsed.meta && typeof parsed.meta.isSample === 'boolean') {
+    return parsed.meta.isSample;
+  }
+  const hasKeys = Boolean(parsed.settings?.mfdsApiKey || parsed.settings?.geminiApiKey);
+  if (hasKeys) return false;
+  const wps = parsed.workplaces ?? [];
+  const meals = parsed.mealLogs ?? [];
+  const events = parsed.personalEvents ?? [];
+  const shifts = parsed.shifts ?? [];
+  const customs = parsed.customFoods ?? [];
+  return (
+    parsed.activeCycleId === 'cycle-active' &&
+    wps.length === 2 &&
+    wps[0]?.id === 'wp-night-1' &&
+    meals.length === 2 &&
+    meals[0]?.id === 'meal-sample-1' &&
+    events.length === 0 &&
+    shifts.length === 0 &&
+    customs.length === 0
+  );
+}
+
+export function normalizeParsedState(parsed: Partial<AppState>, fallbackUpdatedAt = 1): AppState {
+  const isSample = looksLikeUntouchedSample(parsed);
+  const updatedAt =
+    typeof parsed.meta?.updatedAt === 'number' && parsed.meta.updatedAt > 0
+      ? parsed.meta.updatedAt
+      : isSample
+      ? 0
+      : fallbackUpdatedAt;
+
+  return {
+    dayCycles: Array.isArray(parsed.dayCycles) ? parsed.dayCycles : [],
+    activeCycleId: parsed.activeCycleId ?? null,
+    workplaces: Array.isArray(parsed.workplaces) ? parsed.workplaces.map(migrateWorkplace) : [],
+    recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
+    shifts: Array.isArray(parsed.shifts) ? parsed.shifts : [],
+    personalEvents: Array.isArray(parsed.personalEvents) ? parsed.personalEvents : [],
+    mealLogs: Array.isArray(parsed.mealLogs) ? parsed.mealLogs : [],
+    favoriteFoods: Array.isArray(parsed.favoriteFoods) ? parsed.favoriteFoods : [],
+    customFoods: Array.isArray(parsed.customFoods) ? parsed.customFoods : [],
+    recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
+    alarms: Array.isArray(parsed.alarms) ? parsed.alarms.map(migrateAlarm) : [],
+    quizProgress: parsed.quizProgress ?? { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...(parsed.settings ?? {}),
+      mealOffsets: {
+        ...DEFAULT_SETTINGS.mealOffsets,
+        ...(parsed.settings?.mealOffsets ?? {}),
+      },
+      macroRatios: {
+        ...DEFAULT_SETTINGS.macroRatios,
+        ...(parsed.settings?.macroRatios ?? {}),
+      },
+      profile: {
+        ...DEFAULT_SETTINGS.profile,
+        ...(parsed.settings?.profile ?? {}),
+      },
+      calendarSync: {
+        ...DEFAULT_CALENDAR_SYNC,
+        ...(parsed.settings?.calendarSync ?? {}),
+      },
+    },
+    meta: {
+      updatedAt,
+      isSample,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    },
+  };
+}
+
+function loadInitialLocalState(): { state: AppState; hasLocalRecord: boolean } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createSampleState();
+    if (!raw) return { state: createSampleState(), hasLocalRecord: false };
     const parsed = JSON.parse(raw) as Partial<AppState>;
+    if (!parsed || typeof parsed !== 'object') {
+      return { state: createSampleState(), hasLocalRecord: false };
+    }
     return {
-      dayCycles: Array.isArray(parsed.dayCycles) ? parsed.dayCycles : [],
-      activeCycleId: parsed.activeCycleId ?? null,
-      workplaces: Array.isArray(parsed.workplaces) ? parsed.workplaces.map(migrateWorkplace) : [],
-      recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
-      shifts: Array.isArray(parsed.shifts) ? parsed.shifts : [],
-      personalEvents: Array.isArray(parsed.personalEvents) ? parsed.personalEvents : [],
-      mealLogs: Array.isArray(parsed.mealLogs) ? parsed.mealLogs : [],
-      favoriteFoods: Array.isArray(parsed.favoriteFoods) ? parsed.favoriteFoods : [],
-      customFoods: Array.isArray(parsed.customFoods) ? parsed.customFoods : [],
-      recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
-      alarms: Array.isArray(parsed.alarms) ? parsed.alarms.map(migrateAlarm) : [],
-      quizProgress: parsed.quizProgress ?? { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
-      settings: {
-        ...DEFAULT_SETTINGS,
-        ...(parsed.settings ?? {}),
-        mealOffsets: {
-          ...DEFAULT_SETTINGS.mealOffsets,
-          ...(parsed.settings?.mealOffsets ?? {}),
-        },
-        macroRatios: {
-          ...DEFAULT_SETTINGS.macroRatios,
-          ...(parsed.settings?.macroRatios ?? {}),
-        },
-        profile: {
-          ...DEFAULT_SETTINGS.profile,
-          ...(parsed.settings?.profile ?? {}),
-        },
-      },
+      state: normalizeParsedState(parsed, 1),
+      hasLocalRecord: true,
     };
   } catch {
-    return createSampleState();
+    return { state: createSampleState(), hasLocalRecord: false };
   }
 }
 
 export function useAppStore() {
-  const [state, setState] = useState<AppState>(() => loadState());
+  const initialRef = useRef<{ state: AppState; hasLocalRecord: boolean } | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = loadInitialLocalState();
+  }
 
-  // Persist to localStorage
-  useEffect(() => {
+  const [state, rawSetState] = useState<AppState>(() => initialRef.current!.state);
+  const [isHydrated, setIsHydrated] = useState<boolean>(() => !isNativeStateStorageAvailable());
+  const [lastNativeSavedAt, setLastNativeSavedAt] = useState<number>(0);
+
+  const isHydratedRef = useRef<boolean>(!isNativeStateStorageAvailable());
+  const latestStateRef = useRef<AppState>(state);
+  latestStateRef.current = state;
+
+  // Wrapped state setter that always stamps meta.updatedAt & marks user data non-sample
+  const commitState = useCallback(
+    (updater: (prev: AppState) => AppState, opts?: { isSample?: boolean }) => {
+      rawSetState((prev) => {
+        const next = updater(prev);
+        const nowMs = Date.now();
+        return {
+          ...next,
+          meta: {
+            updatedAt: nowMs,
+            isSample: opts?.isSample ?? false,
+            schemaVersion: CURRENT_SCHEMA_VERSION,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  // Explicit flush to localStorage + Android atomic native file + API key SharedPreferences
+  const flushNow = useCallback(async (): Promise<boolean> => {
+    const current = latestStateRef.current;
+    const updatedAt = current.meta?.updatedAt || Date.now();
+    const json = JSON.stringify(current);
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, json);
     } catch {
       // ignore quota errors
     }
-  }, [state]);
 
-  // Dual-backup API keys into Android native SharedPreferences & auto-restore on launch
+    if (current.settings.mfdsApiKey || current.settings.geminiApiKey) {
+      void saveNativeApiKeysBackup({
+        mfdsApiKey: current.settings.mfdsApiKey,
+        geminiApiKey: current.settings.geminiApiKey,
+      });
+    }
+
+    if (isNativeStateStorageAvailable() && isHydratedRef.current) {
+      const ok = await saveNativeAppState(json, updatedAt);
+      if (ok) {
+        setLastNativeSavedAt(updatedAt);
+      }
+      return ok;
+    }
+    return true;
+  }, []);
+
+  // 1. Hydrate & reconcile from Android native atomic file storage BEFORE allowing native writes!
   useEffect(() => {
     let active = true;
-    void loadNativeApiKeysBackup().then((backup) => {
-      if (!active) return;
-      if ((backup.mfdsApiKey && !state.settings.mfdsApiKey) || (backup.geminiApiKey && !state.settings.geminiApiKey)) {
-        setState((prev) => ({
-          ...prev,
-          settings: {
-            ...prev.settings,
-            mfdsApiKey: prev.settings.mfdsApiKey || backup.mfdsApiKey || '',
-            geminiApiKey: prev.settings.geminiApiKey || backup.geminiApiKey || '',
-          },
-        }));
+    const nativeAvailable = isNativeStateStorageAvailable();
+
+    const hydrate = async () => {
+      try {
+        const [nativeLoaded, keyBackup] = await Promise.all([
+          nativeAvailable ? loadNativeAppState() : Promise.resolve(null),
+          loadNativeApiKeysBackup(),
+        ]);
+        if (!active) return;
+
+        const localCurrent = latestStateRef.current;
+        const localHasRecord = initialRef.current?.hasLocalRecord ?? false;
+        const localIsSample = Boolean(localCurrent.meta?.isSample);
+        const localUpdatedAt = localCurrent.meta?.updatedAt ?? 0;
+
+        let chosen: AppState = localCurrent;
+        let shouldWriteBackToNative = false;
+
+        if (nativeLoaded && nativeLoaded.exists && nativeLoaded.stateJson) {
+          try {
+            const parsedNative = JSON.parse(nativeLoaded.stateJson) as Partial<AppState>;
+            const nativeState = normalizeParsedState(
+              parsedNative,
+              nativeLoaded.updatedAtMs || Date.now()
+            );
+            const nativeIsSample = Boolean(nativeState.meta?.isSample);
+            const nativeUpdatedAt = Math.max(
+              nativeState.meta?.updatedAt ?? 0,
+              nativeLoaded.updatedAtMs ?? 0
+            );
+
+            // Reconcile: prefer real (non-sample) user data, and among real data prefer newest updatedAt!
+            if (!localHasRecord || (localIsSample && !nativeIsSample)) {
+              chosen = nativeState;
+            } else if (!nativeIsSample && localIsSample) {
+              chosen = nativeState;
+            } else if (!nativeIsSample && !localIsSample) {
+              if (nativeUpdatedAt >= localUpdatedAt) {
+                chosen = nativeState;
+              } else {
+                chosen = localCurrent;
+                shouldWriteBackToNative = true;
+              }
+            } else {
+              chosen = nativeState;
+            }
+
+            // Preserve API keys from whichever copy has them
+            const mergedMfds =
+              chosen.settings.mfdsApiKey ||
+              localCurrent.settings.mfdsApiKey ||
+              nativeState.settings.mfdsApiKey ||
+              keyBackup.mfdsApiKey ||
+              '';
+            const mergedGemini =
+              chosen.settings.geminiApiKey ||
+              localCurrent.settings.geminiApiKey ||
+              nativeState.settings.geminiApiKey ||
+              keyBackup.geminiApiKey ||
+              '';
+
+            chosen = {
+              ...chosen,
+              settings: {
+                ...chosen.settings,
+                mfdsApiKey: mergedMfds,
+                geminiApiKey: mergedGemini,
+              },
+            };
+
+            setLastNativeSavedAt(nativeUpdatedAt || Date.now());
+          } catch {
+            shouldWriteBackToNative = true;
+          }
+        } else {
+          // First launch after upgrading from v2.3 -> v2.4: native file does not exist yet!
+          // Restore any native API key backup and immediately save current local state to native disk.
+          if (
+            (keyBackup.mfdsApiKey && !chosen.settings.mfdsApiKey) ||
+            (keyBackup.geminiApiKey && !chosen.settings.geminiApiKey)
+          ) {
+            chosen = {
+              ...chosen,
+              settings: {
+                ...chosen.settings,
+                mfdsApiKey: chosen.settings.mfdsApiKey || keyBackup.mfdsApiKey || '',
+                geminiApiKey: chosen.settings.geminiApiKey || keyBackup.geminiApiKey || '',
+              },
+            };
+          }
+          if (nativeAvailable) {
+            shouldWriteBackToNative = true;
+          }
+        }
+
+        latestStateRef.current = chosen;
+        rawSetState(chosen);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(chosen));
+        } catch {
+          // ignore
+        }
+
+        isHydratedRef.current = true;
+        setIsHydrated(true);
+
+        if (shouldWriteBackToNative && nativeAvailable) {
+          const ts = chosen.meta?.updatedAt || Date.now();
+          const ok = await saveNativeAppState(JSON.stringify(chosen), ts);
+          if (ok && active) setLastNativeSavedAt(ts);
+        }
+      } catch {
+        if (!active) return;
+        isHydratedRef.current = true;
+        setIsHydrated(true);
       }
-    });
+    };
+
+    void hydrate();
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 2. Persist to BOTH localStorage and Android native atomic disk on every change (after hydration)
   useEffect(() => {
+    if (!isHydratedRef.current) return;
+    const json = JSON.stringify(state);
+    try {
+      localStorage.setItem(STORAGE_KEY, json);
+    } catch {
+      // ignore quota errors
+    }
+
+    if (isNativeStateStorageAvailable()) {
+      const ts = state.meta?.updatedAt || Date.now();
+      void saveNativeAppState(json, ts).then((ok) => {
+        if (ok) setLastNativeSavedAt(ts);
+      });
+    }
+  }, [state, isHydrated]);
+
+  // 3. Always mirror API keys into native SharedPreferences too
+  useEffect(() => {
+    if (!isHydratedRef.current) return;
     if (state.settings.mfdsApiKey || state.settings.geminiApiKey) {
       void saveNativeApiKeysBackup({
         mfdsApiKey: state.settings.mfdsApiKey,
         geminiApiKey: state.settings.geminiApiKey,
       });
     }
-  }, [state.settings.mfdsApiKey, state.settings.geminiApiKey]);
+  }, [state.settings.mfdsApiKey, state.settings.geminiApiKey, isHydrated]);
+
+  // 4. Flush to native disk whenever app goes to background or closes
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushNow();
+      }
+    };
+    const onPageHide = () => {
+      void flushNow();
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('blur', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('blur', onPageHide);
+    };
+  }, [flushNow]);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -402,55 +670,64 @@ export function useAppStore() {
     state.dayCycles[state.dayCycles.length - 1] ??
     null;
 
-  const startNewDay = useCallback((wakeDate: Date = new Date()) => {
-    const wakeIso = wakeDate.toISOString();
-    setState((prev) => {
-      const updatedCycles = prev.dayCycles.map((c) => {
-        if (c.id === prev.activeCycleId && !c.wokeNextAt) {
-          return { ...c, wokeNextAt: wakeIso };
-        }
-        return c;
+  const startNewDay = useCallback(
+    (wakeDate: Date = new Date()) => {
+      const wakeIso = wakeDate.toISOString();
+      commitState((prev) => {
+        const updatedCycles = prev.dayCycles.map((c) => {
+          if (c.id === prev.activeCycleId && !c.wokeNextAt) {
+            return { ...c, wokeNextAt: wakeIso };
+          }
+          return c;
+        });
+        const newCycle: DayCycle = {
+          id: generateId('cycle'),
+          wakeUpAt: wakeIso,
+          targetSleepHours: prev.settings.targetSleepHours,
+        };
+        return {
+          ...prev,
+          dayCycles: [...updatedCycles, newCycle],
+          activeCycleId: newCycle.id,
+        };
       });
-      const newCycle: DayCycle = {
-        id: generateId('cycle'),
-        wakeUpAt: wakeIso,
-        targetSleepHours: prev.settings.targetSleepHours,
-      };
-      return {
-        ...prev,
-        dayCycles: [...updatedCycles, newCycle],
-        activeCycleId: newCycle.id,
-      };
-    });
-  }, []);
+    },
+    [commitState]
+  );
 
-  const adjustActiveWakeTime = useCallback((newWakeIso: string) => {
-    setState((prev) => {
-      if (!prev.activeCycleId) return prev;
-      return {
-        ...prev,
-        dayCycles: prev.dayCycles.map((c) =>
-          c.id === prev.activeCycleId ? { ...c, wakeUpAt: newWakeIso } : c
-        ),
-      };
-    });
-  }, []);
+  const adjustActiveWakeTime = useCallback(
+    (newWakeIso: string) => {
+      commitState((prev) => {
+        if (!prev.activeCycleId) return prev;
+        return {
+          ...prev,
+          dayCycles: prev.dayCycles.map((c) =>
+            c.id === prev.activeCycleId ? { ...c, wakeUpAt: newWakeIso } : c
+          ),
+        };
+      });
+    },
+    [commitState]
+  );
 
-  const startSleep = useCallback((sleepDate: Date = new Date()) => {
-    const sleepIso = sleepDate.toISOString();
-    setState((prev) => {
-      if (!prev.activeCycleId) return prev;
-      return {
-        ...prev,
-        dayCycles: prev.dayCycles.map((c) =>
-          c.id === prev.activeCycleId ? { ...c, sleepStartAt: sleepIso } : c
-        ),
-      };
-    });
-  }, []);
+  const startSleep = useCallback(
+    (sleepDate: Date = new Date()) => {
+      const sleepIso = sleepDate.toISOString();
+      commitState((prev) => {
+        if (!prev.activeCycleId) return prev;
+        return {
+          ...prev,
+          dayCycles: prev.dayCycles.map((c) =>
+            c.id === prev.activeCycleId ? { ...c, sleepStartAt: sleepIso } : c
+          ),
+        };
+      });
+    },
+    [commitState]
+  );
 
   const cancelSleep = useCallback(() => {
-    setState((prev) => {
+    commitState((prev) => {
       if (!prev.activeCycleId) return prev;
       return {
         ...prev,
@@ -459,71 +736,95 @@ export function useAppStore() {
         ),
       };
     });
-  }, []);
+  }, [commitState]);
 
   // Workplaces
-  const addWorkplace = useCallback((wp: Omit<Workplace, 'id'>) => {
-    const created: Workplace = { ...wp, id: generateId('wp') };
-    setState((prev) => ({ ...prev, workplaces: [...prev.workplaces, created] }));
-    return created;
-  }, []);
+  const addWorkplace = useCallback(
+    (wp: Omit<Workplace, 'id'>) => {
+      const created: Workplace = { ...wp, id: generateId('wp') };
+      commitState((prev) => ({ ...prev, workplaces: [...prev.workplaces, created] }));
+      return created;
+    },
+    [commitState]
+  );
 
-  const updateWorkplace = useCallback((id: string, patch: Partial<Workplace>) => {
-    setState((prev) => ({
-      ...prev,
-      workplaces: prev.workplaces.map((w) => (w.id === id ? { ...w, ...patch } : w)),
-    }));
-  }, []);
+  const updateWorkplace = useCallback(
+    (id: string, patch: Partial<Workplace>) => {
+      commitState((prev) => ({
+        ...prev,
+        workplaces: prev.workplaces.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+      }));
+    },
+    [commitState]
+  );
 
-  const deleteWorkplace = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      workplaces: prev.workplaces.filter((w) => w.id !== id),
-      recurringRules: prev.recurringRules.filter((r) => r.workplaceId !== id),
-      shifts: prev.shifts.filter((s) => s.workplaceId !== id),
-    }));
-  }, []);
+  const deleteWorkplace = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        workplaces: prev.workplaces.filter((w) => w.id !== id),
+        recurringRules: prev.recurringRules.filter((r) => r.workplaceId !== id),
+        shifts: prev.shifts.filter((s) => s.workplaceId !== id),
+      }));
+    },
+    [commitState]
+  );
 
   // Recurring Shift Rules
-  const addRecurringRule = useCallback((rule: Omit<RecurringShiftRule, 'id'>) => {
-    const created: RecurringShiftRule = { ...rule, id: generateId('rule') };
-    setState((prev) => ({ ...prev, recurringRules: [...prev.recurringRules, created] }));
-    return created;
-  }, []);
+  const addRecurringRule = useCallback(
+    (rule: Omit<RecurringShiftRule, 'id'>) => {
+      const created: RecurringShiftRule = { ...rule, id: generateId('rule') };
+      commitState((prev) => ({ ...prev, recurringRules: [...prev.recurringRules, created] }));
+      return created;
+    },
+    [commitState]
+  );
 
-  const updateRecurringRule = useCallback((id: string, patch: Partial<RecurringShiftRule>) => {
-    setState((prev) => ({
-      ...prev,
-      recurringRules: prev.recurringRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-    }));
-  }, []);
+  const updateRecurringRule = useCallback(
+    (id: string, patch: Partial<RecurringShiftRule>) => {
+      commitState((prev) => ({
+        ...prev,
+        recurringRules: prev.recurringRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+      }));
+    },
+    [commitState]
+  );
 
-  const deleteRecurringRule = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      recurringRules: prev.recurringRules.filter((r) => r.id !== id),
-      shifts: prev.shifts.filter((s) => s.ruleId !== id),
-    }));
-  }, []);
+  const deleteRecurringRule = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        recurringRules: prev.recurringRules.filter((r) => r.id !== id),
+        shifts: prev.shifts.filter((s) => s.ruleId !== id),
+      }));
+    },
+    [commitState]
+  );
 
   // Shifts (Standalone + Recurring Override)
-  const addShift = useCallback((shift: Omit<WorkShift, 'id'>) => {
-    const created: WorkShift = { ...shift, id: generateId('sh') };
-    setState((prev) => ({ ...prev, shifts: [...prev.shifts, created] }));
-    return created;
-  }, []);
+  const addShift = useCallback(
+    (shift: Omit<WorkShift, 'id'>) => {
+      const created: WorkShift = { ...shift, id: generateId('sh') };
+      commitState((prev) => ({ ...prev, shifts: [...prev.shifts, created] }));
+      return created;
+    },
+    [commitState]
+  );
 
-  const updateShift = useCallback((id: string, patch: Partial<WorkShift>) => {
-    setState((prev) => ({
-      ...prev,
-      shifts: prev.shifts.map((s) => (s.id === id ? { ...s, ...patch } : s)),
-    }));
-  }, []);
+  const updateShift = useCallback(
+    (id: string, patch: Partial<WorkShift>) => {
+      commitState((prev) => ({
+        ...prev,
+        shifts: prev.shifts.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      }));
+    },
+    [commitState]
+  );
 
   const overrideRecurringShift = useCallback(
     (generatedShift: WorkShift, patch: { status?: ShiftStatus; isOverrideDeleted?: boolean }) => {
       if (!generatedShift.ruleId || !generatedShift.ruleDateKey) return;
-      setState((prev) => {
+      commitState((prev) => {
         const existingIdx = prev.shifts.findIndex(
           (s) => s.ruleId === generatedShift.ruleId && s.ruleDateKey === generatedShift.ruleDateKey
         );
@@ -541,230 +842,352 @@ export function useAppStore() {
         return { ...prev, shifts: [...prev.shifts, created] };
       });
     },
-    []
+    [commitState]
   );
 
-  const deleteShift = useCallback((shift: WorkShift) => {
-    if (shift.ruleId && shift.ruleDateKey) {
-      // Mark this single occurrence of recurring rule as deleted/skipped
-      setState((prev) => {
-        const existingIdx = prev.shifts.findIndex(
-          (s) => s.ruleId === shift.ruleId && s.ruleDateKey === shift.ruleDateKey
-        );
-        if (existingIdx >= 0) {
-          const next = [...prev.shifts];
-          next[existingIdx] = { ...next[existingIdx], isOverrideDeleted: true };
-          return { ...prev, shifts: next };
-        }
-        return {
-          ...prev,
-          shifts: [
-            ...prev.shifts,
-            { ...shift, id: generateId('ov'), isGenerated: false, isOverrideDeleted: true },
-          ],
-        };
-      });
-      return;
-    }
-    setState((prev) => ({
-      ...prev,
-      shifts: prev.shifts.filter((s) => s.id !== shift.id),
-    }));
-  }, []);
+  const deleteShift = useCallback(
+    (shift: WorkShift) => {
+      if (shift.ruleId && shift.ruleDateKey) {
+        commitState((prev) => {
+          const existingIdx = prev.shifts.findIndex(
+            (s) => s.ruleId === shift.ruleId && s.ruleDateKey === shift.ruleDateKey
+          );
+          if (existingIdx >= 0) {
+            const next = [...prev.shifts];
+            next[existingIdx] = { ...next[existingIdx], isOverrideDeleted: true };
+            return { ...prev, shifts: next };
+          }
+          return {
+            ...prev,
+            shifts: [
+              ...prev.shifts,
+              { ...shift, id: generateId('ov'), isGenerated: false, isOverrideDeleted: true },
+            ],
+          };
+        });
+        return;
+      }
+      commitState((prev) => ({
+        ...prev,
+        shifts: prev.shifts.filter((s) => s.id !== shift.id),
+      }));
+    },
+    [commitState]
+  );
 
   // Personal Important Events
-  const addPersonalEvent = useCallback((ev: Omit<PersonalEvent, 'id'>) => {
-    const created: PersonalEvent = { ...ev, id: generateId('ev') };
-    setState((prev) => ({ ...prev, personalEvents: [...prev.personalEvents, created] }));
-    return created;
-  }, []);
+  const addPersonalEvent = useCallback(
+    (ev: Omit<PersonalEvent, 'id'>) => {
+      const created: PersonalEvent = {
+        ...ev,
+        externalSource: ev.externalSource ?? 'manual',
+        id: generateId('ev'),
+      };
+      commitState((prev) => ({ ...prev, personalEvents: [...prev.personalEvents, created] }));
+      return created;
+    },
+    [commitState]
+  );
 
-  const updatePersonalEvent = useCallback((id: string, patch: Partial<PersonalEvent>) => {
-    setState((prev) => ({
-      ...prev,
-      personalEvents: prev.personalEvents.map((e) => (e.id === id ? { ...e, ...patch } : e)),
-    }));
-  }, []);
+  const updatePersonalEvent = useCallback(
+    (id: string, patch: Partial<PersonalEvent>) => {
+      commitState((prev) => ({
+        ...prev,
+        personalEvents: prev.personalEvents.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      }));
+    },
+    [commitState]
+  );
 
-  const deletePersonalEvent = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      personalEvents: prev.personalEvents.filter((e) => e.id !== id),
-    }));
-  }, []);
+  const deletePersonalEvent = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        personalEvents: prev.personalEvents.filter((e) => e.id !== id),
+      }));
+    },
+    [commitState]
+  );
+
+  /**
+   * Synchronize Google Calendar events automatically into personalEvents:
+   * - Preserves all manual / Gemini-share events untouched.
+   * - Upserts fetched Google Calendar events by externalId (reflects edits made via Gemini!).
+   * - Removes previously synced Google Calendar events in [rangeStartMs, rangeEndMs] that were deleted in Google Calendar.
+   */
+  const syncGoogleCalendarEvents = useCallback(
+    (
+      fetchedEvents: Array<Omit<PersonalEvent, 'id'>>,
+      rangeStartMs: number,
+      rangeEndMs: number
+    ) => {
+      commitState((prev) => {
+        const existingByExternalId = new Map<string, PersonalEvent>();
+        for (const ev of prev.personalEvents) {
+          if (ev.externalSource === 'google_calendar' && ev.externalId) {
+            existingByExternalId.set(ev.externalId, ev);
+          }
+        }
+
+        // Keep all non-Google-Calendar events AND out-of-range Google Calendar events
+        const kept = prev.personalEvents.filter((ev) => {
+          if (ev.externalSource !== 'google_calendar') return true;
+          const ms = new Date(ev.startAt).getTime();
+          return ms < rangeStartMs || ms > rangeEndMs;
+        });
+
+        const synced: PersonalEvent[] = fetchedEvents.map((item) => {
+          const prevMatch = item.externalId ? existingByExternalId.get(item.externalId) : undefined;
+          if (prevMatch) {
+            return {
+              ...prevMatch,
+              title: item.title,
+              startAt: item.startAt,
+              endAt: item.endAt,
+              memo: item.memo,
+              calendarName: item.calendarName,
+              category: item.category,
+            };
+          }
+          return {
+            ...item,
+            id: generateId('gcal'),
+            externalSource: 'google_calendar',
+          };
+        });
+
+        return {
+          ...prev,
+          personalEvents: [...kept, ...synced],
+          settings: {
+            ...prev.settings,
+            calendarSync: {
+              ...DEFAULT_CALENDAR_SYNC,
+              ...(prev.settings.calendarSync ?? {}),
+              lastSyncedAt: new Date().toISOString(),
+            },
+          },
+        };
+      });
+    },
+    [commitState]
+  );
 
   // Meals, Foods & Recipes
-  const addMealLog = useCallback((log: Omit<MealLog, 'id'>) => {
-    const created: MealLog = { ...log, id: generateId('meal') };
-    setState((prev) => ({ ...prev, mealLogs: [...prev.mealLogs, created] }));
-  }, []);
+  const addMealLog = useCallback(
+    (log: Omit<MealLog, 'id'>) => {
+      const created: MealLog = { ...log, id: generateId('meal') };
+      commitState((prev) => ({ ...prev, mealLogs: [...prev.mealLogs, created] }));
+    },
+    [commitState]
+  );
 
-  const deleteMealLog = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      mealLogs: prev.mealLogs.filter((m) => m.id !== id),
-    }));
-  }, []);
-
-  const toggleFavoriteFood = useCallback((food: FoodItem) => {
-    setState((prev) => {
-      const exists = prev.favoriteFoods.some((f) => f.id === food.id);
-      return {
+  const deleteMealLog = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
         ...prev,
-        favoriteFoods: exists
-          ? prev.favoriteFoods.filter((f) => f.id !== food.id)
-          : [food, ...prev.favoriteFoods],
+        mealLogs: prev.mealLogs.filter((m) => m.id !== id),
+      }));
+    },
+    [commitState]
+  );
+
+  const toggleFavoriteFood = useCallback(
+    (food: FoodItem) => {
+      commitState((prev) => {
+        const exists = prev.favoriteFoods.some((f) => f.id === food.id);
+        return {
+          ...prev,
+          favoriteFoods: exists
+            ? prev.favoriteFoods.filter((f) => f.id !== food.id)
+            : [food, ...prev.favoriteFoods],
+        };
+      });
+    },
+    [commitState]
+  );
+
+  const addCustomFood = useCallback(
+    (food: Omit<FoodItem, 'id' | 'source'>, source: FoodItem['source'] = 'custom') => {
+      const created: FoodItem = { ...food, id: generateId(source), source };
+      commitState((prev) => ({
+        ...prev,
+        customFoods: [created, ...prev.customFoods],
+      }));
+      return created;
+    },
+    [commitState]
+  );
+
+  const deleteCustomFood = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        customFoods: prev.customFoods.filter((f) => f.id !== id),
+      }));
+    },
+    [commitState]
+  );
+
+  const addRecipe = useCallback(
+    (recipe: Omit<Recipe, 'id' | 'createdAt'>) => {
+      const created: Recipe = {
+        ...recipe,
+        id: generateId('rcp'),
+        createdAt: new Date().toISOString(),
       };
-    });
-  }, []);
+      commitState((prev) => ({
+        ...prev,
+        recipes: [created, ...prev.recipes],
+      }));
+      return created;
+    },
+    [commitState]
+  );
 
-  const addCustomFood = useCallback((food: Omit<FoodItem, 'id' | 'source'>, source: FoodItem['source'] = 'custom') => {
-    const created: FoodItem = { ...food, id: generateId(source), source };
-    setState((prev) => ({
-      ...prev,
-      customFoods: [created, ...prev.customFoods],
-    }));
-    return created;
-  }, []);
-
-  const deleteCustomFood = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      customFoods: prev.customFoods.filter((f) => f.id !== id),
-    }));
-  }, []);
-
-  const addRecipe = useCallback((recipe: Omit<Recipe, 'id' | 'createdAt'>) => {
-    const created: Recipe = {
-      ...recipe,
-      id: generateId('rcp'),
-      createdAt: new Date().toISOString(),
-    };
-    setState((prev) => ({
-      ...prev,
-      recipes: [created, ...prev.recipes],
-    }));
-    return created;
-  }, []);
-
-  const deleteRecipe = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      recipes: prev.recipes.filter((r) => r.id !== id),
-    }));
-  }, []);
+  const deleteRecipe = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        recipes: prev.recipes.filter((r) => r.id !== id),
+      }));
+    },
+    [commitState]
+  );
 
   // Alarms & Quiz Progress
-  const addAlarm = useCallback((alarm: Omit<Alarm, 'id'>) => {
-    const created: Alarm = { ...alarm, id: generateId('alarm') };
-    setState((prev) => ({ ...prev, alarms: [...prev.alarms, created] }));
-    return created;
-  }, []);
+  const addAlarm = useCallback(
+    (alarm: Omit<Alarm, 'id'>) => {
+      const created: Alarm = { ...alarm, id: generateId('alarm') };
+      commitState((prev) => ({ ...prev, alarms: [...prev.alarms, created] }));
+      return created;
+    },
+    [commitState]
+  );
 
-  const updateAlarm = useCallback((id: string, patch: Partial<Alarm>) => {
-    setState((prev) => ({
-      ...prev,
-      alarms: prev.alarms.map((a) => (a.id === id ? { ...a, ...patch } : a)),
-    }));
-  }, []);
-
-  const deleteAlarm = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      alarms: prev.alarms.filter((a) => a.id !== id),
-    }));
-  }, []);
-
-  const recordQuizResult = useCallback((questionId: string, correct: boolean) => {
-    setState((prev) => {
-      const cur = prev.quizProgress.missedCounts[questionId] ?? 0;
-      const nextCount = correct ? Math.max(0, cur - 1) : Math.min(10, cur + 1);
-      return {
+  const updateAlarm = useCallback(
+    (id: string, patch: Partial<Alarm>) => {
+      commitState((prev) => ({
         ...prev,
-        quizProgress: {
-          missedCounts: { ...prev.quizProgress.missedCounts, [questionId]: nextCount },
-          solvedTotal: prev.quizProgress.solvedTotal + (correct ? 1 : 0),
-          correctStreak: correct ? prev.quizProgress.correctStreak + 1 : 0,
-        },
-      };
-    });
-  }, []);
+        alarms: prev.alarms.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+      }));
+    },
+    [commitState]
+  );
 
-  const updateSettings = useCallback((patch: Partial<UserSettings>) => {
-    setState((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        ...patch,
-        mealOffsets: patch.mealOffsets
-          ? { ...prev.settings.mealOffsets, ...patch.mealOffsets }
-          : prev.settings.mealOffsets,
-        macroRatios: patch.macroRatios
-          ? { ...prev.settings.macroRatios, ...patch.macroRatios }
-          : prev.settings.macroRatios,
-        profile: patch.profile
-          ? { ...prev.settings.profile, ...patch.profile }
-          : prev.settings.profile,
-      },
-    }));
-  }, []);
+  const deleteAlarm = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        alarms: prev.alarms.filter((a) => a.id !== id),
+      }));
+    },
+    [commitState]
+  );
+
+  const recordQuizResult = useCallback(
+    (questionId: string, correct: boolean) => {
+      commitState((prev) => {
+        const cur = prev.quizProgress.missedCounts[questionId] ?? 0;
+        const nextCount = correct ? Math.max(0, cur - 1) : Math.min(10, cur + 1);
+        return {
+          ...prev,
+          quizProgress: {
+            missedCounts: { ...prev.quizProgress.missedCounts, [questionId]: nextCount },
+            solvedTotal: prev.quizProgress.solvedTotal + (correct ? 1 : 0),
+            correctStreak: correct ? prev.quizProgress.correctStreak + 1 : 0,
+          },
+        };
+      });
+    },
+    [commitState]
+  );
+
+  const updateSettings = useCallback(
+    (patch: Partial<UserSettings>) => {
+      commitState((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          ...patch,
+          mealOffsets: patch.mealOffsets
+            ? { ...prev.settings.mealOffsets, ...patch.mealOffsets }
+            : prev.settings.mealOffsets,
+          macroRatios: patch.macroRatios
+            ? { ...prev.settings.macroRatios, ...patch.macroRatios }
+            : prev.settings.macroRatios,
+          profile: patch.profile
+            ? { ...prev.settings.profile, ...patch.profile }
+            : prev.settings.profile,
+          calendarSync: patch.calendarSync
+            ? {
+                ...DEFAULT_CALENDAR_SYNC,
+                ...(prev.settings.calendarSync ?? {}),
+                ...patch.calendarSync,
+              }
+            : prev.settings.calendarSync,
+        },
+      }));
+    },
+    [commitState]
+  );
 
   const exportDataJson = useCallback(() => {
     return JSON.stringify(state, null, 2);
   }, [state]);
 
-  const importDataJson = useCallback((rawJson: string): boolean => {
-    try {
-      const parsed = JSON.parse(rawJson) as AppState;
-      if (!parsed || !Array.isArray(parsed.dayCycles) || !parsed.settings) {
+  const importDataJson = useCallback(
+    (rawJson: string): boolean => {
+      try {
+        const parsed = JSON.parse(rawJson) as Partial<AppState>;
+        if (!parsed || !Array.isArray(parsed.dayCycles) || !parsed.settings) {
+          return false;
+        }
+        commitState(() => normalizeParsedState(parsed, Date.now()));
+        return true;
+      } catch {
         return false;
       }
-      setState({
-        ...createEmptyState(),
-        ...parsed,
-        workplaces: (parsed.workplaces ?? []).map(migrateWorkplace),
-        alarms: (parsed.alarms ?? []).map(migrateAlarm),
-        settings: {
-          ...DEFAULT_SETTINGS,
-          ...parsed.settings,
-          profile: { ...DEFAULT_SETTINGS.profile, ...(parsed.settings.profile ?? {}) },
-        },
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
+    },
+    [commitState]
+  );
 
   const resetToEmpty = useCallback(() => {
-    setState((prev) => ({
+    commitState((prev) => ({
       ...createEmptyState(),
-      // Keep API keys even on reset so user doesn't lose them accidentally!
       settings: {
         ...DEFAULT_SETTINGS,
         mfdsApiKey: prev.settings.mfdsApiKey,
         geminiApiKey: prev.settings.geminiApiKey,
+        calendarSync: prev.settings.calendarSync ?? { ...DEFAULT_CALENDAR_SYNC },
       },
     }));
-  }, []);
+  }, [commitState]);
 
   const resetToSample = useCallback(() => {
-    setState((prev) => {
-      const sample = createSampleState();
-      return {
-        ...sample,
-        settings: {
-          ...sample.settings,
-          mfdsApiKey: prev.settings.mfdsApiKey,
-          geminiApiKey: prev.settings.geminiApiKey,
-        },
-      };
-    });
-  }, []);
+    commitState(
+      (prev) => {
+        const sample = createSampleState();
+        return {
+          ...sample,
+          settings: {
+            ...sample.settings,
+            mfdsApiKey: prev.settings.mfdsApiKey,
+            geminiApiKey: prev.settings.geminiApiKey,
+            calendarSync: prev.settings.calendarSync ?? { ...DEFAULT_CALENDAR_SYNC },
+          },
+        };
+      },
+      { isSample: true }
+    );
+  }, [commitState]);
 
   return {
     state,
     activeCycle,
+    isHydrated,
+    lastNativeSavedAt,
+    flushNow,
     startNewDay,
     adjustActiveWakeTime,
     startSleep,
@@ -782,6 +1205,7 @@ export function useAppStore() {
     addPersonalEvent,
     updatePersonalEvent,
     deletePersonalEvent,
+    syncGoogleCalendarEvents,
     addMealLog,
     deleteMealLog,
     toggleFavoriteFood,

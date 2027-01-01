@@ -213,7 +213,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         type="datetime-local"
         value={wakeInput}
         onChange={(e) => setWakeInput(e.target.value)}
-        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-indigo-400"
+        className="w-full min-w-0 max-w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-indigo-400"
       />
       <div className="grid grid-cols-4 gap-1.5 text-[11px]">
         {[
@@ -400,30 +400,30 @@ export const TodayView: React.FC<TodayViewProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-2">
+            <div className="mt-4 grid grid-cols-3 gap-1.5">
               <button
                 onClick={() => {
                   onStartSleep(new Date());
                   showToast('수면 모드로 전환했습니다.');
                 }}
-                className="flex items-center justify-center gap-1 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 py-2.5 text-[11px] font-semibold text-indigo-200"
+                className="flex items-center justify-center gap-1 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 py-2.5 px-1.5 text-[11px] font-semibold text-indigo-200 whitespace-nowrap"
               >
-                <BedDouble className="h-3.5 w-3.5" /> 수면 시작
+                <BedDouble className="h-3.5 w-3.5 shrink-0" /> 수면 시작
               </button>
               <button
                 onClick={openWakeEditor}
-                className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 text-[11px] font-semibold text-slate-200"
+                className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 px-1.5 text-[11px] font-semibold text-slate-200 whitespace-nowrap"
               >
-                <Edit3 className="h-3.5 w-3.5 text-indigo-300" /> 기상 수정
+                <Edit3 className="h-3.5 w-3.5 text-indigo-300 shrink-0" /> 기상 수정
               </button>
               <button
                 onClick={() => {
                   onStartNewDay(new Date());
                   showToast('새 기상 시각으로 하루를 다시 시작했습니다.');
                 }}
-                className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 text-[11px] font-semibold text-slate-200"
+                className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 px-1.5 text-[11px] font-semibold text-slate-200 whitespace-nowrap"
               >
-                <Sun className="h-3.5 w-3.5 text-amber-400" /> 새 하루
+                <Sun className="h-3.5 w-3.5 text-amber-400 shrink-0" /> 새 하루
               </button>
             </div>
           </section>
@@ -557,19 +557,19 @@ export const TodayView: React.FC<TodayViewProps> = ({
       )}
 
       {/* Quick KPI Summary Row: Calories + Monthly Pay */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-2.5">
         <button
           onClick={() => onNavigateTab('meals')}
-          className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-left hover:border-emerald-500/40 transition"
+          className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/80 p-3.5 text-left hover:border-emerald-500/40 transition"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">나의 하루 칼로리</span>
-            <Flame className="h-4 w-4 text-emerald-400" />
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-medium text-slate-400 truncate">나의 하루 칼로리</span>
+            <Flame className="h-4 w-4 text-emerald-400 shrink-0" />
           </div>
-          <p className="mt-1.5 text-xl font-extrabold text-white">
+          <p className="mt-1.5 text-lg font-extrabold text-white leading-tight">
             {todayCalories.toLocaleString()}
-            <span className="ml-1 text-xs font-normal text-slate-400">
-              / {settings.dailyCalorieGoal.toLocaleString()} kcal
+            <span className="ml-1 text-[10px] font-normal text-slate-400">
+              / {settings.dailyCalorieGoal.toLocaleString()}
             </span>
           </p>
           <div className="mt-2 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
@@ -586,16 +586,16 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
         <button
           onClick={() => onNavigateTab('work')}
-          className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-left hover:border-indigo-500/40 transition"
+          className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/80 p-3.5 text-left hover:border-indigo-500/40 transition"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">{now.getMonth() + 1}월 예상 실수령</span>
-            <Wallet className="h-4 w-4 text-indigo-400" />
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-medium text-slate-400 truncate">{now.getMonth() + 1}월 예상 실수령</span>
+            <Wallet className="h-4 w-4 text-indigo-400 shrink-0" />
           </div>
-          <p className="mt-1.5 text-lg font-extrabold text-white truncate">
+          <p className="mt-1.5 text-base font-extrabold text-white truncate">
             {formatKRW(payroll.projected.netPay)}
           </p>
-          <p className="mt-1 text-[11px] text-slate-400">
+          <p className="mt-1 text-[10px] text-slate-400 truncate">
             확정 {formatKRW(payroll.confirmed.netPay)} · {payroll.projected.totalHours}h
           </p>
         </button>

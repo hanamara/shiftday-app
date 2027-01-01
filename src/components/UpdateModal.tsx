@@ -4,10 +4,15 @@ import { downloadAndInstallUpdate, type UpdateCheckResult } from '../utils/appUp
 
 interface UpdateModalProps {
   updateInfo: UpdateCheckResult;
+  onBeforeInstall?: () => Promise<boolean | void>;
   onClose: () => void;
 }
 
-export const UpdateModal: React.FC<UpdateModalProps> = ({ updateInfo, onClose }) => {
+export const UpdateModal: React.FC<UpdateModalProps> = ({
+  updateInfo,
+  onBeforeInstall,
+  onClose,
+}) => {
   const [downloading, setDownloading] = useState(false);
   const [percent, setPercent] = useState(0);
   const [statusText, setStatusText] = useState('');
@@ -22,9 +27,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updateInfo, onClose })
     setErrorMsg(null);
     setNeedsPermMsg(false);
     setPercent(2);
-    setStatusText('업데이트 파일 준비 중...');
+    setStatusText('내 기록을 안전하게 디스크에 백업 중...');
 
     try {
+      // Flush entire AppState to Android native atomic disk BEFORE APK installer replaces the process!
+      await onBeforeInstall?.();
+      setStatusText('업데이트 파일 준비 중...');
       const res = await downloadAndInstallUpdate(updateInfo.remote.apkUrl, (pct, st) => {
         setPercent(pct);
         setStatusText(st);
@@ -41,8 +49,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updateInfo, onClose })
   };
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-sm rounded-3xl border border-indigo-500/40 bg-slate-900 p-5 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm">
+      <div className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-sm rounded-3xl border border-indigo-500/40 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-4 overflow-x-hidden">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-300">

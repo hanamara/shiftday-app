@@ -14,10 +14,11 @@ import {
   computeRhythmSnapshot,
   computeSleepCycleOptions,
 } from '../rhythm';
-import { DEFAULT_SETTINGS } from '../../store/useAppStore';
+import { createSampleState, DEFAULT_SETTINGS, normalizeParsedState } from '../../store/useAppStore';
 import { generateTrianglePuzzle } from '../../data/trianglePuzzle';
 import { parseKoreanNutritionLabel } from '../nutritionParser';
 import { parseSharedScheduleText } from '../scheduleImportParser';
+import { convertRawCalendarEvents } from '../googleCalendarSync';
 import type { DayCycle, RecurringShiftRule, WorkShift, Workplace } from '../../types';
 
 describe('Dynamic Day & Sleep Rhythm Engine', () => {
@@ -347,5 +348,85 @@ describe('2027 Part-time Payroll & Recurring Shift Engine', () => {
     expect(summary.projected.totalHours).toBe(84);
     expect(summary.projected.totalWeeklyHolidayPay).toBeGreaterThan(0);
     expect(summary.projected.totalNightPay).toBe(84 * 10000 * 0.5);
+  });
+});
+
+describe('v2.4 Persistence Migration & Google Calendar Auto-Sync', () => {
+  it('distinguishes untouched sample state from user-modified v2.3 data without meta', () => {
+    const sample = createSampleState(new Date(2027, 0, 2, 12, 0, 0));
+    const { meta: _ignored, ...legacySample } = sample;
+    const normSample = normalizeParsedState(legacySample, 1);
+    expect(normSample.meta?.isSample).toBe(true);
+
+    // User logged their own breakfast on v2.3 -> must NOT be treated as sample!
+    const userState = {
+      ...legacySample,
+      mealLogs: [
+        ...legacySample.mealLogs,
+        {
+          id: 'meal-user-1',
+          dayCycleId: 'cycle-active',
+          slot: 'breakfast' as const,
+          eatenAt: new Date(2027, 0, 2, 8, 30, 0).toISOString(),
+          foodName: '계란후라이 2개',
+          servingLabel: '120g',
+          servings: 1,
+          calories: 210,
+          carbs: 2,
+          protein: 14,
+          fat: 16,
+          source: 'builtin' as const,
+        },
+      ],
+    };
+    const normUser = normalizeParsedState(userState, 12345);
+    expect(normUser.meta?.isSample).toBe(false);
+    expect(normUser.mealLogs).toHaveLength(3);
+    expect(normUser.settings.calendarSync?.enabled).toBe(false);
+  });
+
+  it('converts Google Calendar timed & all-day events accurately without UTC date shift', () => {
+    const timedStart = new Date(2027, 0, 5, 15, 0, 0).getTime();
+    const timedEnd = new Date(2027, 0, 5, 16, 0, 0).getTime();
+    const allDayUtcMidnight = Date.UTC(2027, 0, 10, 0, 0, 0);
+
+    const converted = convertRawCalendarEvents([
+      {
+        externalId: 'gcal:101:1',
+        eventId: '101',
+        calendarId: '1',
+        calendarName: '내 구글 캘린더',
+        title: '치과 예약',
+        startMs: timedStart,
+        endMs: timedEnd,
+        allDay: false,
+        description: '정기 검진',
+        location: '강남역 치과',
+      },
+      {
+        externalId: 'gcal:102:2',
+        eventId: '102',
+        calendarId: '1',
+        calendarName: '내 구글 캘린더',
+        title: '전기기사 시험 접수',
+        startMs: allDayUtcMidnight,
+        endMs: allDayUtcMidnight + 86400000,
+        allDay: true,
+        description: '',
+        location: '',
+      },
+    ]);
+
+    expect(converted).toHaveLength(2);
+    expect(converted[0].externalSource).toBe('google_calendar');
+    expect(converted[0].title).toBe('치과 예약');
+    expect(converted[0].memo).toContain('강남역 치과');
+    expect(new Date(converted[0].startAt).getHours()).toBe(15);
+
+    const allDayLocal = new Date(converted[1].startAt);
+    expect(allDayLocal.getFullYear()).toBe(2027);
+    expect(allDayLocal.getMonth()).toBe(0);
+    expect(allDayLocal.getDate()).toBe(10);
+    expect(converted[1].category).toBe('study');
   });
 });

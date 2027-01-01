@@ -69,22 +69,22 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
   };
 
   return (
-    <div className="space-y-3 text-xs">
-      <div className="grid grid-cols-4 gap-2">
-        <div>
+    <div className="space-y-3 text-xs w-full min-w-0">
+      <div className="grid grid-cols-2 gap-2">
+        <div className="min-w-0">
           <label className="text-[10px] text-slate-400">성별</label>
           <select
             value={profile.gender}
             onChange={(e) =>
               onChangeProfile({ ...profile, gender: e.target.value as 'male' | 'female' })
             }
-            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
           >
             <option value="male">남성</option>
             <option value="female">여성</option>
           </select>
         </div>
-        <div>
+        <div className="min-w-0">
           <label className="text-[10px] text-slate-400">나이(세)</label>
           <input
             type="text"
@@ -96,7 +96,7 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
             className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
           />
         </div>
-        <div>
+        <div className="min-w-0">
           <label className="text-[10px] text-slate-400">키(cm)</label>
           <input
             type="text"
@@ -108,7 +108,7 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
             className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
           />
         </div>
-        <div>
+        <div className="min-w-0">
           <label className="text-[10px] text-slate-400">체중(kg)</label>
           <input
             type="text"
@@ -163,9 +163,9 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
       </div>
 
       {/* Transparent Calculation & Macro Ratio Explanation Card */}
-      <div className="rounded-2xl border border-emerald-500/30 bg-slate-950/80 p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-slate-200">
+      <div className="rounded-2xl border border-emerald-500/30 bg-slate-950/80 p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 text-slate-200 min-w-0">
             <Activity className="h-4 w-4 text-emerald-400 shrink-0" />
             <span>
               {rec.goalLabel} 추천:{' '}
@@ -175,7 +175,7 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
           <button
             type="button"
             onClick={() => onApplyGoalCalories(rec.targetCalories)}
-            className="shrink-0 rounded-xl bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-emerald-400"
+            className="shrink-0 whitespace-nowrap rounded-xl bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-emerald-400"
           >
             목표 적용
           </button>

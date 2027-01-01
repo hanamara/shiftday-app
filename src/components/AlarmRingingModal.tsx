@@ -114,8 +114,8 @@ export const AlarmRingingModal: React.FC<AlarmRingingModalProps> = ({
   if (isTriangle || isMath) {
     const choices = isTriangle ? triPuzzle.choices : mathPuzzle.choices;
     return (
-      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-md overflow-y-auto">
-        <div className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-gradient-to-b from-indigo-950 via-slate-900 to-slate-950 p-5 shadow-2xl space-y-3.5">
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-3 sm:p-4 backdrop-blur-md overflow-y-auto">
+        <div className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md rounded-3xl border border-amber-500/40 bg-gradient-to-b from-indigo-950 via-slate-900 to-slate-950 p-4 sm:p-5 shadow-2xl space-y-3.5">
           <div className="text-center">
             <p className="text-xs font-bold text-amber-300 flex items-center justify-center gap-1">
               <Triangle className="h-4 w-4" /> {alarm.time} · {alarm.label}
@@ -194,8 +194,8 @@ export const AlarmRingingModal: React.FC<AlarmRingingModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-6 backdrop-blur-md">
-      <div className="w-full max-w-sm rounded-3xl border border-amber-500/40 bg-gradient-to-b from-indigo-950 via-slate-900 to-slate-950 p-6 text-center shadow-2xl">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-md">
+      <div className="w-full max-w-[calc(100vw-2rem)] sm:max-w-sm rounded-3xl border border-amber-500/40 bg-gradient-to-b from-indigo-950 via-slate-900 to-slate-950 p-5 sm:p-6 text-center shadow-2xl">
         <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-amber-500/20 text-amber-400 animate-bounce">
           <BellRing className="h-10 w-10" />
         </div>

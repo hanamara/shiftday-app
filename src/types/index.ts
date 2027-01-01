@@ -173,6 +173,12 @@ export interface UserProfile {
   goal: NutritionGoal;
 }
 
+export interface CalendarSyncSettings {
+  enabled: boolean;
+  selectedCalendarIds: string[]; // 비어 있으면 Google 기본 캘린더 자동 선택
+  lastSyncedAt?: string;
+}
+
 export interface UserSettings {
   targetSleepHours: number;
   mealOffsets: {
@@ -191,6 +197,7 @@ export interface UserSettings {
   geminiApiKey: string;
   theme: 'dark' | 'light';
   profile: UserProfile;
+  calendarSync?: CalendarSyncSettings;
 }
 
 export interface QuizProgress {
@@ -211,6 +218,15 @@ export interface PersonalEvent {
   prepMinutes: number; // 출근/외출 준비 시간 (취침 충돌 감지용)
   memo?: string;
   completed?: boolean;
+  externalSource?: 'manual' | 'google_calendar' | 'gemini_share';
+  externalId?: string;
+  calendarName?: string;
+}
+
+export interface AppStateMeta {
+  updatedAt: number;
+  isSample?: boolean;
+  schemaVersion?: number;
 }
 
 export interface AppState {
@@ -227,6 +243,7 @@ export interface AppState {
   alarms: Alarm[];
   quizProgress: QuizProgress;
   settings: UserSettings;
+  meta?: AppStateMeta;
 }
 
 export type TabKey = 'today' | 'work' | 'meals' | 'alarms' | 'settings';

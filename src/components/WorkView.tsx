@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Moon,
   Plus,
+  RefreshCw,
   Repeat,
   ShieldCheck,
   Sparkles,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CalendarSyncSettings,
   EmployeeScale,
   EventCategory,
   InsuranceOptions,
@@ -47,6 +49,15 @@ import {
   type ParsedImportedEvent,
 } from '../utils/scheduleImportParser';
 import { launchGeminiApp, type IncomingSchedulePayload } from '../utils/incomingSchedule';
+import {
+  fetchGoogleCalendarEvents,
+  getCalendarPermissionStatus,
+  isGoogleCalendarSyncAvailable,
+  listDeviceCalendars,
+  openGoogleCalendarApp,
+  requestCalendarPermission,
+  type DeviceCalendarInfo,
+} from '../utils/googleCalendarSync';
 
 interface WorkViewProps {
   now: Date;
@@ -54,6 +65,15 @@ interface WorkViewProps {
   recurringRules: RecurringShiftRule[];
   shifts: WorkShift[];
   personalEvents: PersonalEvent[];
+  calendarSyncSettings?: CalendarSyncSettings;
+  calendarSyncing?: boolean;
+  onUpdateCalendarSync: (patch: Partial<CalendarSyncSettings>) => void;
+  onSyncGoogleCalendarNow: () => Promise<number>;
+  onSyncGoogleCalendarEvents: (
+    events: Array<Omit<PersonalEvent, 'id'>>,
+    rangeStartMs: number,
+    rangeEndMs: number
+  ) => void;
   incomingSchedulePayload?: IncomingSchedulePayload | null;
   onConsumeIncomingSchedule?: () => void;
   onAddWorkplace: (wp: Omit<Workplace, 'id'>) => Workplace;
@@ -83,6 +103,11 @@ export const WorkView: React.FC<WorkViewProps> = ({
   recurringRules,
   shifts,
   personalEvents,
+  calendarSyncSettings,
+  calendarSyncing = false,
+  onUpdateCalendarSync,
+  onSyncGoogleCalendarNow,
+  onSyncGoogleCalendarEvents,
   incomingSchedulePayload,
   onConsumeIncomingSchedule,
   onAddWorkplace,
@@ -113,15 +138,111 @@ export const WorkView: React.FC<WorkViewProps> = ({
   const [evPrepMin, setEvPrepMin] = useState(30);
   const [evMemo, setEvMemo] = useState('');
 
-  // Gemini Schedule Import Modal
+  // Gemini & Google Calendar Sync Modal
   const [showGeminiModal, setShowGeminiModal] = useState(false);
+  const [geminiModalTab, setGeminiModalTab] = useState<'google_cal' | 'manual_share'>('google_cal');
+  const [calPermGranted, setCalPermGranted] = useState(false);
+  const [deviceCalendars, setDeviceCalendars] = useState<DeviceCalendarInfo[]>([]);
+  const [calStatusMsg, setCalStatusMsg] = useState<string | null>(null);
+  const [calBusy, setCalBusy] = useState(false);
+
   const [geminiRawText, setGeminiRawText] = useState('');
   const [parsedImports, setParsedImports] = useState<ParsedImportedEvent[]>([]);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
+  const googleSyncAvailable = isGoogleCalendarSyncAvailable();
+  const googleSyncEnabled = Boolean(calendarSyncSettings?.enabled);
+  const selectedCalIds = calendarSyncSettings?.selectedCalendarIds ?? [];
+
+  const loadCalendarMetadata = async () => {
+    if (!googleSyncAvailable) return;
+    const granted = await getCalendarPermissionStatus();
+    setCalPermGranted(granted);
+    if (granted) {
+      const cals = await listDeviceCalendars();
+      setDeviceCalendars(cals);
+    }
+  };
+
+  useEffect(() => {
+    if (showGeminiModal && geminiModalTab === 'google_cal') {
+      void loadCalendarMetadata();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showGeminiModal, geminiModalTab]);
+
+  const handleEnableAndSyncGoogleCalendar = async () => {
+    if (!googleSyncAvailable) {
+      setCalStatusMsg('안드로이드 앱(갤럭시 S21)에서 구글 캘린더 자동 연동이 동작합니다.');
+      return;
+    }
+    setCalBusy(true);
+    setCalStatusMsg(null);
+    try {
+      let granted = await getCalendarPermissionStatus();
+      if (!granted) {
+        granted = await requestCalendarPermission();
+      }
+      setCalPermGranted(granted);
+      if (!granted) {
+        setCalStatusMsg('캘린더 읽기 권한이 거부되었습니다. 앱 설정에서 캘린더 권한을 허용해 주세요.');
+        return;
+      }
+
+      const cals = await listDeviceCalendars();
+      setDeviceCalendars(cals);
+
+      let idsToUse = selectedCalIds;
+      if (idsToUse.length === 0) {
+        const recIds = cals.filter((c) => c.isRecommended).map((c) => c.id);
+        idsToUse = recIds.length > 0 ? recIds : cals.slice(0, 1).map((c) => c.id);
+      }
+
+      onUpdateCalendarSync({ enabled: true, selectedCalendarIds: idsToUse });
+      const fetched = await fetchGoogleCalendarEvents(idsToUse, new Date());
+      onSyncGoogleCalendarEvents(fetched.events, fetched.rangeStartMs, fetched.rangeEndMs);
+      setCalStatusMsg(
+        `✅ 구글 캘린더 자동 연동 완료! (${fetched.events.length}건 동기화됨 · 이제 Gemini에 말하면 자동 반영됩니다)`
+      );
+    } catch (err) {
+      setCalStatusMsg(`동기화 오류: ${err instanceof Error ? err.message : '알 수 없는 오류'}`);
+    } finally {
+      setCalBusy(false);
+    }
+  };
+
+  const handleToggleCalendarSelection = async (calId: string) => {
+    const nextIds = selectedCalIds.includes(calId)
+      ? selectedCalIds.filter((id) => id !== calId)
+      : [...selectedCalIds, calId];
+    onUpdateCalendarSync({ selectedCalendarIds: nextIds });
+    if (googleSyncEnabled && calPermGranted) {
+      setCalBusy(true);
+      try {
+        const fetched = await fetchGoogleCalendarEvents(nextIds, new Date());
+        onSyncGoogleCalendarEvents(fetched.events, fetched.rangeStartMs, fetched.rangeEndMs);
+        setCalStatusMsg(`선택한 캘린더 기준으로 ${fetched.events.length}건 동기화되었습니다.`);
+      } finally {
+        setCalBusy(false);
+      }
+    }
+  };
+
+  const handleManualGoogleSync = async () => {
+    setCalBusy(true);
+    setCalStatusMsg(null);
+    try {
+      const count = await onSyncGoogleCalendarNow();
+      setCalStatusMsg(`✅ 구글 캘린더 최신 일정 ${count}건을 동기화했습니다.`);
+    } finally {
+      setCalBusy(false);
+    }
+  };
+
   // Auto-open Gemini Import Modal when Android Share / DeepLink / Calendar Intent arrives
   useEffect(() => {
     if (!incomingSchedulePayload) return;
+    setGeminiModalTab('manual_share');
     if (incomingSchedulePayload.kind === 'calendar_insert') {
       const startDate = incomingSchedulePayload.beginMs
         ? new Date(incomingSchedulePayload.beginMs)
@@ -510,51 +631,51 @@ export const WorkView: React.FC<WorkViewProps> = ({
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          <div className="rounded-2xl bg-slate-950/60 border border-slate-800 p-3.5">
+        <div className="mt-4 grid grid-cols-2 gap-2.5">
+          <div className="min-w-0 rounded-2xl bg-slate-950/60 border border-slate-800 p-3">
             <p className="text-[11px] text-slate-400">세후 예상 실수령</p>
-            <p className="mt-1 text-xl font-extrabold text-indigo-300">
+            <p className="mt-1 text-lg sm:text-xl font-extrabold text-indigo-300 truncate">
               {formatKRW(payroll.projected.netPay)}
             </p>
-            <p className="mt-0.5 text-[11px] text-slate-400">
+            <p className="mt-0.5 text-[10px] text-slate-400 truncate">
               세전 {formatKRW(payroll.projected.grossPay)}
             </p>
           </div>
-          <div className="rounded-2xl bg-slate-950/60 border border-slate-800 p-3.5">
+          <div className="min-w-0 rounded-2xl bg-slate-950/60 border border-slate-800 p-3">
             <p className="text-[11px] text-slate-400">현재까지 확정 실수령</p>
-            <p className="mt-1 text-xl font-extrabold text-emerald-300">
+            <p className="mt-1 text-lg sm:text-xl font-extrabold text-emerald-300 truncate">
               {formatKRW(payroll.confirmed.netPay)}
             </p>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              {payroll.confirmed.shiftCount}회 · {payroll.confirmed.totalHours}h / 총 {payroll.projected.totalHours}h
+            <p className="mt-0.5 text-[10px] text-slate-400 truncate">
+              {payroll.confirmed.shiftCount}회 · {payroll.confirmed.totalHours}h / {payroll.projected.totalHours}h
             </p>
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-4 gap-1.5 text-center">
-          <div className="rounded-xl bg-slate-950/50 py-2 px-1">
-            <p className="text-[10px] text-slate-400">기본급</p>
-            <p className="text-[11px] font-bold text-slate-100">
+        <div className="mt-3 grid grid-cols-2 gap-2 text-center">
+          <div className="rounded-xl bg-slate-950/50 py-2 px-2.5 flex items-center justify-between">
+            <span className="text-[10px] text-slate-400">기본급</span>
+            <span className="text-[11px] font-bold text-slate-100">
               {formatKRW(payroll.projected.totalBasePay)}
-            </p>
+            </span>
           </div>
-          <div className="rounded-xl bg-slate-950/50 py-2 px-1">
-            <p className="text-[10px] text-slate-400">야간수당</p>
-            <p className="text-[11px] font-bold text-purple-300">
+          <div className="rounded-xl bg-slate-950/50 py-2 px-2.5 flex items-center justify-between">
+            <span className="text-[10px] text-slate-400">야간수당</span>
+            <span className="text-[11px] font-bold text-purple-300">
               +{formatKRW(payroll.projected.totalNightPay)}
-            </p>
+            </span>
           </div>
-          <div className="rounded-xl bg-slate-950/50 py-2 px-1">
-            <p className="text-[10px] text-slate-400">주휴수당</p>
-            <p className="text-[11px] font-bold text-amber-300">
+          <div className="rounded-xl bg-slate-950/50 py-2 px-2.5 flex items-center justify-between">
+            <span className="text-[10px] text-slate-400">주휴수당</span>
+            <span className="text-[11px] font-bold text-amber-300">
               +{formatKRW(payroll.projected.totalWeeklyHolidayPay)}
-            </p>
+            </span>
           </div>
-          <div className="rounded-xl bg-slate-950/50 py-2 px-1">
-            <p className="text-[10px] text-slate-400">세금·보험</p>
-            <p className="text-[11px] font-bold text-rose-300">
+          <div className="rounded-xl bg-slate-950/50 py-2 px-2.5 flex items-center justify-between">
+            <span className="text-[10px] text-slate-400">세금·보험</span>
+            <span className="text-[11px] font-bold text-rose-300">
               -{formatKRW(payroll.projected.totalTax)}
-            </p>
+            </span>
           </div>
         </div>
 
@@ -744,34 +865,52 @@ export const WorkView: React.FC<WorkViewProps> = ({
         )}
       </section>
 
-      {/* Calendar (Shifts + Personal Important Events + Gemini Import!) */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
-        <div className="flex items-center justify-between gap-1.5 mb-3 flex-wrap">
-          <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-            <CalendarIcon className="h-4 w-4 text-indigo-400" /> {viewMonth}월 알바 · 중요 일정
-          </h3>
-          <div className="flex items-center gap-1.5">
+      {/* Calendar (Shifts + Personal Important Events + Google Calendar / Gemini Auto-Sync!) */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3.5 sm:p-4">
+        <div className="space-y-2 mb-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-1.5 min-w-0">
+              <CalendarIcon className="h-4 w-4 text-indigo-400 shrink-0" />
+              <span className="truncate">{viewMonth}월 알바 · 중요 일정</span>
+            </h3>
+            {googleSyncEnabled && (
+              <button
+                onClick={() => void handleManualGoogleSync()}
+                disabled={calendarSyncing || calBusy}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 px-2 py-1 text-[10px] font-bold text-emerald-300"
+              >
+                <RefreshCw className={`h-3 w-3 ${calendarSyncing || calBusy ? 'animate-spin' : ''}`} />
+                동기화
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
-              onClick={() => setShowGeminiModal(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-purple-600/25 border border-purple-500/40 px-2.5 py-1.5 text-[11px] font-bold text-purple-200 hover:bg-purple-600/40"
+              onClick={() => {
+                setGeminiModalTab('google_cal');
+                setShowGeminiModal(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-purple-600/25 border border-purple-500/40 px-2.5 py-1.5 text-[11px] font-bold text-purple-200 hover:bg-purple-600/40 whitespace-nowrap"
             >
-              <Sparkles className="h-3 w-3" /> Gemini 연동
+              <Sparkles className="h-3 w-3 shrink-0" />
+              Gemini · 구글캘린더
+              {googleSyncEnabled && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
             </button>
             <button
               onClick={() => {
                 setEvDate(selectedDateKey);
                 setShowEventModal(true);
               }}
-              className="inline-flex items-center gap-1 rounded-xl bg-amber-500/20 border border-amber-500/35 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+              className="inline-flex items-center gap-1 rounded-xl bg-amber-500/20 border border-amber-500/35 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30 whitespace-nowrap"
             >
-              <Star className="h-3 w-3" /> 중요일정
+              <Star className="h-3 w-3 shrink-0" /> 중요일정
             </button>
             <button
               onClick={() => openSingleShiftModal(selectedDateKey)}
               disabled={workplaces.length === 0}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-slate-700 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-slate-700 disabled:opacity-40 whitespace-nowrap"
             >
-              <Plus className="h-3 w-3" /> 대타
+              <Plus className="h-3 w-3 shrink-0" /> 대타
             </button>
           </div>
         </div>
@@ -862,14 +1001,21 @@ export const WorkView: React.FC<WorkViewProps> = ({
                       )}
                     </button>
                     <div className="min-w-0">
-                      <p
-                        className={`text-xs font-bold truncate ${
-                          ev.completed ? 'line-through text-slate-400' : 'text-white'
-                        }`}
-                      >
-                        {ev.title}
-                      </p>
-                      <p className="text-[11px] text-slate-400">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p
+                          className={`text-xs font-bold truncate ${
+                            ev.completed ? 'line-through text-slate-400' : 'text-white'
+                          }`}
+                        >
+                          {ev.title}
+                        </p>
+                        {ev.externalSource === 'google_calendar' && (
+                          <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                            Google 캘린더
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 break-words">
                         {formatTime(ev.startAt)} · 준비 {ev.prepMinutes}분
                         {ev.memo ? ` · ${ev.memo}` : ''}
                       </p>
@@ -961,10 +1107,10 @@ export const WorkView: React.FC<WorkViewProps> = ({
 
       {/* Modal: Add Important Personal Event */}
       {showEventModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm">
           <form
             onSubmit={handleSavePersonalEvent}
-            className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-slate-900 p-5 shadow-2xl space-y-3.5"
+            className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md rounded-3xl border border-amber-500/40 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-3.5 overflow-x-hidden"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white flex items-center gap-1.5">
@@ -1058,95 +1204,247 @@ export const WorkView: React.FC<WorkViewProps> = ({
         </div>
       )}
 
-      {/* Modal: Gemini App Chat -> ShiftDay Schedule Importer */}
+      {/* Modal: Gemini Chat <-> Google Calendar Auto-Sync & Share Importer */}
       {showGeminiModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl border border-purple-500/40 bg-slate-900 p-5 shadow-2xl space-y-3.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white flex items-center gap-1.5">
-                <Sparkles className="h-4 w-4 text-purple-400" /> Gemini 채팅으로 일정 넣기
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-3xl border border-purple-500/40 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-1.5 min-w-0">
+                <Sparkles className="h-4 w-4 text-purple-400 shrink-0" />
+                <span className="truncate">Gemini · 구글 캘린더 자동 연동</span>
               </h3>
-              <button onClick={() => setShowGeminiModal(false)} className="text-slate-400">
+              <button onClick={() => setShowGeminiModal(false)} className="text-slate-400 shrink-0">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="rounded-2xl bg-purple-950/35 border border-purple-500/30 p-3 text-[11px] text-purple-200 space-y-2 leading-relaxed">
-              <p className="font-bold text-purple-100">📱 휴대폰 Gemini 앱에서 바로 보내는 법:</p>
-              <p>
-                1. Gemini 앱에서 <em>"내일 오후 3시 치과 예약, 금요일 저녁 7시 약속 일정 정리해줘"</em>라고 말하세요.
-              </p>
-              <p>
-                2. Gemini 답변 아래 <strong>[공유(Share)] → [ShiftDay]</strong>를 누르면 자동으로 이 화면이 열리며 일정이 추출됩니다! (API 키 소모 0!)
-              </p>
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void launchGeminiApp()}
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-purple-600 py-2 text-xs font-bold text-white hover:bg-purple-500"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" /> Gemini 앱 열기
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyGeminiPrompt}
-                  className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200"
-                >
-                  <Copy className="h-3.5 w-3.5" /> {copiedPrompt ? '복사됨!' : '명령어 복사'}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-400">Gemini 답변 / 일정 텍스트 (공유 시 자동 입력됨)</label>
-              <textarea
-                rows={4}
-                value={geminiRawText}
-                onChange={(e) => setGeminiRawText(e.target.value)}
-                placeholder={'예:\n내일 오후 3시 치과 예약\n1월 8일 19:30 친구 저녁 약속'}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-white outline-none focus:border-purple-400"
-              />
+            {/* 2 Mode Tabs */}
+            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-950 p-1 text-[11px] font-bold">
               <button
                 type="button"
-                onClick={handleParseGeminiText}
-                className="mt-2 w-full rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500"
+                onClick={() => setGeminiModalTab('google_cal')}
+                className={`rounded-xl py-2 px-1 transition ${
+                  geminiModalTab === 'google_cal'
+                    ? 'bg-purple-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
-                일정 자동 추출하기 (무료 로컬 파서)
+                📅 구글 캘린더 자동연동
+              </button>
+              <button
+                type="button"
+                onClick={() => setGeminiModalTab('manual_share')}
+                className={`rounded-xl py-2 px-1 transition ${
+                  geminiModalTab === 'manual_share'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                📋 공유/붙여넣기 (보조)
               </button>
             </div>
 
-            {parsedImports.length > 0 && (
-              <div className="space-y-2 border-t border-slate-800 pt-3">
-                <p className="text-xs font-bold text-emerald-300">
-                  추출된 일정 ({parsedImports.length}건) — 확인 후 등록하세요!
-                </p>
-                {parsedImports.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+            {geminiModalTab === 'google_cal' ? (
+              <div className="space-y-3">
+                <div className="rounded-2xl bg-emerald-950/35 border border-emerald-500/35 p-3 text-[11px] text-emerald-100 space-y-1.5 leading-relaxed">
+                  <p className="font-bold text-emerald-300">✨ 복사·공유 없이 완전 자동화하는 원리!</p>
+                  <p>
+                    1. 아래에서 <strong>[구글 캘린더 자동 연동 켜기]</strong>를 한 번만 허용하세요.
+                  </p>
+                  <p>
+                    2. 그다음부터 휴대폰 <strong>Gemini 채팅</strong>에서 평소처럼{' '}
+                    <em>"내일 오후 3시에 치과 예약 넣어줘 / 4시로 바꿔줘 / 취소해줘"</em>라고 말하세요.
+                  </p>
+                  <p>
+                    3. Gemini가 구글 캘린더를 자동 수정하면, <strong>ShiftDay가 앱을 켤 때마다 자동으로 추가·수정·삭제를 동기화</strong>하고 취침 충돌 위험까지 알려줍니다!
+                  </p>
+                </div>
+
+                {!googleSyncEnabled || !calPermGranted ? (
+                  <button
+                    type="button"
+                    disabled={calBusy}
+                    onClick={() => void handleEnableAndSyncGoogleCalendar()}
+                    className="w-full rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 py-3 px-3 text-xs font-extrabold text-white shadow-lg hover:brightness-110 disabled:opacity-50"
                   >
-                    <div className="min-w-0 pr-2">
-                      <p className="font-bold text-white truncate">{item.title}</p>
-                      <p className="text-[10px] text-slate-400">
-                        {toLocalDateKey(new Date(item.startAt))} {formatTime(item.startAt)} (준비 {item.prepMinutes}분)
-                      </p>
+                    {calBusy ? '연동 중...' : '📅 구글 캘린더 권한 허용 & 자동 연동 켜기'}
+                  </button>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-slate-950/70 px-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-emerald-300">구글 캘린더 자동 동기화 켜짐</p>
+                        <p className="text-[10px] text-slate-400">
+                          {calendarSyncSettings?.lastSyncedAt
+                            ? `최근 동기화: ${formatTime(calendarSyncSettings.lastSyncedAt)}`
+                            : '앱 실행/복귀 시 자동 동기화'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCalendarSync({ enabled: false })}
+                        className="shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[10px] font-semibold text-slate-300"
+                      >
+                        끄기
+                      </button>
                     </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={calBusy || calendarSyncing}
+                        onClick={() => void handleManualGoogleSync()}
+                        className="flex items-center justify-center gap-1 rounded-xl bg-emerald-600 py-2.5 px-2 text-xs font-bold text-white disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${calBusy || calendarSyncing ? 'animate-spin' : ''}`} />
+                        지금 동기화
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void launchGeminiApp()}
+                        className="flex items-center justify-center gap-1 rounded-xl bg-purple-600 py-2.5 px-2 text-xs font-bold text-white"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" /> Gemini 열기
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {calStatusMsg && (
+                  <p className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                    {calStatusMsg}
+                  </p>
+                )}
+
+                {/* Calendar Selector List */}
+                {deviceCalendars.length > 0 && (
+                  <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-[11px] font-bold text-slate-300">
+                        연동할 캘린더 선택 ({selectedCalIds.length}개 선택됨)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void openGoogleCalendarApp()}
+                        className="text-[10px] text-sky-400 hover:underline"
+                      >
+                        구글 캘린더 열기
+                      </button>
+                    </div>
+                    <div className="max-h-40 overflow-y-auto space-y-1.5">
+                      {deviceCalendars.map((cal) => {
+                        const checked = selectedCalIds.includes(cal.id);
+                        return (
+                          <label
+                            key={cal.id}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer ${
+                              checked
+                                ? 'border-purple-500/45 bg-purple-950/25 text-white'
+                                : 'border-slate-800 bg-slate-950/60 text-slate-400'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="h-2.5 w-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: cal.colorHex }}
+                              />
+                              <div className="min-w-0">
+                                <p className="font-semibold truncate">{cal.displayName}</p>
+                                <p className="text-[10px] text-slate-400 truncate">
+                                  {cal.accountName} {cal.isPrimary ? '· 기본' : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => void handleToggleCalendarSelection(cal.id)}
+                              className="h-4 w-4 shrink-0 accent-purple-500"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="rounded-2xl bg-purple-950/35 border border-purple-500/30 p-3 text-[11px] text-purple-200 space-y-2 leading-relaxed">
+                  <p className="font-bold text-purple-100">📋 구글 캘린더 없이 텍스트로 넣는 보조 방식:</p>
+                  <p>
+                    Gemini 답변 아래 <strong>[공유] → [ShiftDay]</strong>를 누르거나 아래에 직접 붙여넣어 일정을 추출할 수 있습니다.
+                  </p>
+                  <div className="flex gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setParsedImports((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-rose-400 p-1"
+                      onClick={() => void launchGeminiApp()}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-purple-600 py-2 text-xs font-bold text-white hover:bg-purple-500"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <ExternalLink className="h-3.5 w-3.5" /> Gemini 열기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyGeminiPrompt}
+                      className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200"
+                    >
+                      <Copy className="h-3.5 w-3.5" /> {copiedPrompt ? '복사됨!' : '명령어 복사'}
                     </button>
                   </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={handleImportAllParsed}
-                  className="w-full rounded-2xl bg-emerald-500 py-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-                >
-                  ✅ {parsedImports.length}건 일정 모두 캘린더에 등록!
-                </button>
+                </div>
+
+                <div>
+                  <label className="text-xs text-slate-400">일정 텍스트</label>
+                  <textarea
+                    rows={3}
+                    value={geminiRawText}
+                    onChange={(e) => setGeminiRawText(e.target.value)}
+                    placeholder={'예:\n내일 오후 3시 치과 예약\n1월 8일 19:30 친구 저녁 약속'}
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white outline-none focus:border-purple-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleParseGeminiText}
+                    className="mt-2 w-full rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500"
+                  >
+                    일정 자동 추출하기 (무료 로컬 파서)
+                  </button>
+                </div>
+
+                {parsedImports.length > 0 && (
+                  <div className="space-y-2 border-t border-slate-800 pt-3">
+                    <p className="text-xs font-bold text-emerald-300">
+                      추출된 일정 ({parsedImports.length}건)
+                    </p>
+                    {parsedImports.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <p className="font-bold text-white truncate">{item.title}</p>
+                          <p className="text-[10px] text-slate-400">
+                            {toLocalDateKey(new Date(item.startAt))} {formatTime(item.startAt)} (준비 {item.prepMinutes}분)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setParsedImports((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-rose-400 p-1 shrink-0"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={handleImportAllParsed}
+                      className="w-full rounded-2xl bg-emerald-500 py-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                    >
+                      ✅ {parsedImports.length}건 일정 모두 캘린더에 등록!
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1155,10 +1453,10 @@ export const WorkView: React.FC<WorkViewProps> = ({
 
       {/* UNIFIED Modal: Add/Edit Workplace + Integrated Schedule Rules */}
       {showWpModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm">
           <form
             onSubmit={handleSaveUnifiedWorkplace}
-            className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-3.5"
+            className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-3xl border border-slate-700 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">
@@ -1224,8 +1522,8 @@ export const WorkView: React.FC<WorkViewProps> = ({
                       ))}
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="min-w-0">
                       <label className="text-[10px] text-slate-400">출근 시각</label>
                       <input
                         type="time"
@@ -1234,7 +1532,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                         className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
                       />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="text-[10px] text-slate-400">퇴근 시각</label>
                       <input
                         type="time"
@@ -1243,15 +1541,15 @@ export const WorkView: React.FC<WorkViewProps> = ({
                         className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
                       />
                     </div>
-                    <div>
-                      <label className="text-[10px] text-slate-400">근무 시작일</label>
-                      <input
-                        type="date"
-                        value={ruleFrom}
-                        onChange={(e) => setRuleFrom(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-[10px] text-white"
-                      />
-                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <label className="text-[10px] text-slate-400">근무 시작일</label>
+                    <input
+                      type="date"
+                      value={ruleFrom}
+                      onChange={(e) => setRuleFrom(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    />
                   </div>
                   {isTimeOvernight(ruleStartTime, ruleEndTime) && (
                     <p className="text-[10px] text-purple-300 flex items-center gap-1">
@@ -1456,8 +1754,8 @@ export const WorkView: React.FC<WorkViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="min-w-0">
                 <label className="text-[10px] text-slate-400">무급 휴게(분)</label>
                 <input
                   type="number"
@@ -1468,7 +1766,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                   className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="text-[10px] text-slate-400">출근 준비(분)</label>
                 <input
                   type="number"
@@ -1478,15 +1776,15 @@ export const WorkView: React.FC<WorkViewProps> = ({
                   className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
                 />
               </div>
-              <div>
-                <label className="text-[10px] text-slate-400">퇴사/해고일</label>
-                <input
-                  type="date"
-                  value={wpEndedAt}
-                  onChange={(e) => setWpEndedAt(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-1.5 py-2 text-[10px] text-white"
-                />
-              </div>
+            </div>
+            <div className="min-w-0">
+              <label className="text-[10px] text-slate-400">퇴사/해고일 (재직 중이면 비워두세요)</label>
+              <input
+                type="date"
+                value={wpEndedAt}
+                onChange={(e) => setWpEndedAt(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+              />
             </div>
 
             <button
@@ -1501,10 +1799,10 @@ export const WorkView: React.FC<WorkViewProps> = ({
 
       {/* Single Extra Shift Modal (대타 / 단발 근무) */}
       {showSingleModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm">
           <form
             onSubmit={handleSaveSingleShift}
-            className="w-full max-w-md rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-3.5"
+            className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md rounded-3xl border border-slate-700 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-3.5 overflow-x-hidden"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">단발성 근무 / 대타 추가</h3>

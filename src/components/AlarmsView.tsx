@@ -221,18 +221,18 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
             </span>
             <span className="text-[10px] text-slate-400">테스트 시 기상 미반영</span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {(['easy', 'medium', 'hard'] as MissionDifficulty[]).map((d) => (
               <button
                 key={d}
                 onClick={() => setPreviewDiff(d)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border ${
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold border whitespace-nowrap ${
                   previewDiff === d
                     ? 'border-amber-400 bg-amber-500/25 text-amber-200'
                     : 'border-slate-700 bg-slate-900 text-slate-400'
                 }`}
               >
-                난이도 {DIFF_SHORT[d]}
+                {DIFF_SHORT[d]}
               </button>
             ))}
             <button
@@ -251,7 +251,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   missionCount: 1,
                 })
               }
-              className="ml-auto rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950"
+              className="ml-auto shrink-0 whitespace-nowrap rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-slate-950"
             >
               미리 풀기
             </button>
@@ -490,10 +490,10 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
 
       {/* New Alarm Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm">
           <form
             onSubmit={handleCreateAlarm}
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-4"
+            className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-3xl border border-slate-700 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">새 알람 추가</h3>
@@ -556,19 +556,19 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
               {missionType === 'triangle_count' && (
                 <div>
                   <label className="text-[11px] text-slate-400">문제 난이도</label>
-                  <div className="mt-1 grid grid-cols-3 gap-1.5 text-xs">
+                  <div className="mt-1 grid grid-cols-3 gap-1.5 text-[11px]">
                     {(
                       [
-                        { key: 'easy', label: '하 (5~10개)' },
-                        { key: 'medium', label: '중 (12~20개)' },
-                        { key: 'hard', label: '상 (27~44개)' },
+                        { key: 'easy', label: '하 (5~10)' },
+                        { key: 'medium', label: '중 (12~20)' },
+                        { key: 'hard', label: '상 (27~44)' },
                       ] as Array<{ key: MissionDifficulty; label: string }>
                     ).map((d) => (
                       <button
                         type="button"
                         key={d.key}
                         onClick={() => setMissionDifficulty(d.key)}
-                        className={`rounded-xl border py-1.5 font-bold ${
+                        className={`rounded-xl border py-1.5 px-1 font-bold whitespace-nowrap ${
                           missionDifficulty === d.key
                             ? 'border-indigo-400 bg-indigo-600/30 text-white'
                             : 'border-slate-800 bg-slate-900 text-slate-400'
@@ -624,14 +624,14 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="min-w-0">
                 <label className="text-xs text-slate-400">알람 사운드</label>
-                <div className="mt-1 flex gap-1.5">
+                <div className="mt-1 flex gap-1.5 min-w-0">
                   <select
                     value={sound}
                     onChange={(e) => setSound(e.target.value as AlarmSound)}
-                    className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                    className="flex-1 min-w-0 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
                   >
                     <option value="chime">부드러운 차임</option>
                     <option value="bell">모닝 벨</option>
@@ -640,18 +640,18 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => alarmAudio.playOnce(sound)}
-                    className="rounded-xl bg-slate-800 px-2.5 text-indigo-300"
+                    className="shrink-0 rounded-xl bg-slate-800 px-2.5 text-indigo-300"
                   >
                     <Volume2 className="h-4 w-4" />
                   </button>
                 </div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="text-xs text-slate-400">스누즈 (분)</label>
                 <select
                   value={snoozeMinutes}
                   onChange={(e) => setSnoozeMinutes(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
                 >
                   <option value={3}>3분</option>
                   <option value={5}>5분</option>
