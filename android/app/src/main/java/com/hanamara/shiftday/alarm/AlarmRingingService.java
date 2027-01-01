@@ -50,6 +50,8 @@ public class AlarmRingingService extends Service {
     private String currentLabel = "ShiftDay 기상 알람";
     private String currentTimeStr = "";
     private int currentSnoozeMin = 5;
+    private String currentMissionType = "none";
+    private int currentMissionCount = 1;
 
     @Nullable
     @Override
@@ -88,7 +90,9 @@ public class AlarmRingingService extends Service {
                 snoozeMin,
                 true,
                 true,
-                false
+                false,
+                currentMissionType,
+                currentMissionCount
             );
             stopAlarmPlayback();
             stopSelf();
@@ -111,6 +115,9 @@ public class AlarmRingingService extends Service {
             currentTimeStr = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
         }
         currentSnoozeMin = intent.getIntExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, 5);
+        currentMissionType = intent.getStringExtra(AlarmScheduler.EXTRA_MISSION_TYPE);
+        if (currentMissionType == null) currentMissionType = "none";
+        currentMissionCount = Math.max(1, intent.getIntExtra(AlarmScheduler.EXTRA_MISSION_COUNT, 1));
         boolean forceVolume = intent.getBooleanExtra(AlarmScheduler.EXTRA_FORCE_VOLUME, true);
 
         createNotificationChannel();
@@ -162,6 +169,8 @@ public class AlarmRingingService extends Service {
         i.putExtra(AlarmScheduler.EXTRA_ALARM_LABEL, currentLabel);
         i.putExtra(AlarmScheduler.EXTRA_ALARM_TIME, currentTimeStr);
         i.putExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, currentSnoozeMin);
+        i.putExtra(AlarmScheduler.EXTRA_MISSION_TYPE, currentMissionType);
+        i.putExtra(AlarmScheduler.EXTRA_MISSION_COUNT, currentMissionCount);
         return i;
     }
 
@@ -193,20 +202,28 @@ public class AlarmRingingService extends Service {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
+        boolean hasMission = !"none".equals(currentMissionType);
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("⏰ " + currentLabel)
-            .setContentText(currentTimeStr + " · 탭하여 알람을 끄고 오늘 하루(T₀)를 시작하세요")
+            .setContentText(
+                hasMission
+                    ? currentTimeStr + " · 탭하여 전기기사 실기 기상 미션을 풀고 알람을 끄세요!"
+                    : currentTimeStr + " · 탭하여 알람을 끄고 오늘 하루(T₀)를 시작하세요"
+            )
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setFullScreenIntent(fullScreenPi, true)
-            .setContentIntent(fullScreenPi)
-            .addAction(0, "☀️ 기상 시작", wakePi)
-            .addAction(0, currentSnoozeMin + "분 스누즈", snoozePi)
-            .build();
+            .setContentIntent(fullScreenPi);
+
+        if (!hasMission) {
+            builder.addAction(0, "☀️ 기상 시작", wakePi);
+            builder.addAction(0, currentSnoozeMin + "분 스누즈", snoozePi);
+        }
+        return builder.build();
     }
 
     private void launchLockscreenActivity() {

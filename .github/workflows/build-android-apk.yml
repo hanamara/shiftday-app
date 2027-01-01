@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build ShiftDay Android APK
+    name: Build ShiftDay Signed Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -24,10 +24,10 @@ jobs:
           cache: npm
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
+          java-version: '21'
 
       - name: Install dependencies
         run: npm ci
@@ -47,15 +47,27 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Build Debug APK
+      - name: Decode persistent Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+
+      - name: Build Signed Release APK (Persistent Update Signature)
+        env:
+          RELEASE_STORE_FILE: release-keystore.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
       - name: Prepare APK filename
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk ShiftDay-android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk ShiftDay-android.apk
+          rm -f android/app/release-keystore.jks
           ls -lh ShiftDay-android.apk
 
       - name: Upload APK artifact
@@ -65,18 +77,20 @@ jobs:
           path: ShiftDay-android.apk
           retention-days: 30
 
-      - name: Publish latest APK to GitHub Releases
+      - name: Publish latest signed APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: ShiftDay Android APK (Latest)
+          name: ShiftDay Android APK (Latest v2)
           body: |
-            ## 📱 ShiftDay Android 최신 설치 파일
-            스마트폰에서 아래 **`ShiftDay-android.apk`** 파일을 눌러 바로 다운로드 및 설치할 수 있습니다.
+            ## 📱 ShiftDay v2 최신 서명 설치 파일
+            고정 서명 키로 빌드되어, **v2 설치 이후부터는 업데이트 시 기존 앱을 지우지 않고 그대로 덮어쓰기 설치**되어 API 키·알바·레시피·식단 데이터가 모두 유지됩니다!
 
-            - 잠금화면 / 화면 꺼짐 / 무음 모드에서도 울리는 Android 네이티브 알람 (`AlarmManager.setAlarmClock` + `STREAM_ALARM`)
-            - 기상 시각($T_0$) 기준 수면·식사 타임라인 & 알바 야간/주휴/월급 자동 계산
-            - 무료 칼로리 API (`Open Food Facts` + 식약처 공공데이터포털) 직접 연동
+            ### v2 주요 업그레이드
+            - **알바·월급**: 단발성 vs 규칙적 고정 근무(퇴사 전까지 매달 자동 계산), 5인 이상/미만 야간수당, 주휴수당 자동, **2027년 4대보험(국민연금 5.0% · 건강보험 3.595% · 장기요양 13.9% · 고용보험 1.0%)** 및 3.3% 세금 공제 명세
+            - **알람 기상 미션**: 잠금화면에서 **전기기사 실기 Anki 스타일 객관식 퀴즈** (모름/오답 시 해설 + 새 문제 출제, 맞출 때까지 알람 유지!)
+            - **식단·칼로리**: 성별/연령/체중/목표 기반 맞춤 영양 추천 + **사진/제품명 AI 영양성분 분석(Gemini 무료 키)** + **나만의 요리 레시피 & 자주 먹는 제품 보관함**
+            - **API 키 이중 보호**: 고정 서명키 + Android 네이티브 `SharedPreferences` 백업
           files: ShiftDay-android.apk
           make_latest: true
           overwrite_files: true

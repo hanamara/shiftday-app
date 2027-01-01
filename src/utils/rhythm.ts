@@ -267,16 +267,68 @@ export function computeNextShiftSleepAdvice(
   };
 }
 
+export interface NutritionRecommendation {
+  bmr: number;
+  tdee: number;
+  targetCalories: number;
+  carbsG: number;
+  proteinG: number;
+  fatG: number;
+  sugarLimitG: number;
+  sodiumLimitMg: number;
+  goalLabel: string;
+}
+
 /**
- * Mifflin-St Jeor 기반 권장 일일 칼로리 계산
+ * 성별 · 연령 · 신장 · 체중 · 활동량 · 목표 기반 맞춤 칼로리 & 영양성분 계산
  */
-export function calculateRecommendedCalories(profile: UserProfile): number {
-  const base =
+export function computeNutritionRecommendation(profile: UserProfile): NutritionRecommendation {
+  const bmrRaw =
     10 * profile.weightKg +
     6.25 * profile.heightCm -
     5 * profile.age +
     (profile.gender === 'male' ? 5 : -161);
-  return Math.max(1200, Math.round((base * profile.activityFactor) / 10) * 10);
+  const bmr = Math.round(bmrRaw);
+  const tdee = Math.round((bmrRaw * (profile.activityFactor || 1.375)) / 10) * 10;
+
+  let delta = 0;
+  let goalLabel = '체중 유지';
+  let proteinPerKg = 1.4;
+  if (profile.goal === 'lose') {
+    delta = -400;
+    goalLabel = '체지방 감량';
+    proteinPerKg = 1.8;
+  } else if (profile.goal === 'gain') {
+    delta = 300;
+    goalLabel = '근육 증량';
+    proteinPerKg = 1.8;
+  }
+
+  const targetCalories = Math.max(1200, Math.round((tdee + delta) / 10) * 10);
+  const proteinG = Math.round(profile.weightKg * proteinPerKg);
+  const fatG = Math.round((targetCalories * 0.25) / 9);
+  const carbsG = Math.max(80, Math.round((targetCalories - proteinG * 4 - fatG * 9) / 4));
+  const sugarLimitG = Math.round((targetCalories * 0.1) / 4);
+  const sodiumLimitMg = 2000;
+
+  return {
+    bmr,
+    tdee,
+    targetCalories,
+    carbsG,
+    proteinG,
+    fatG,
+    sugarLimitG,
+    sodiumLimitMg,
+    goalLabel,
+  };
+}
+
+/**
+ * Mifflin-St Jeor 기반 권장 일일 칼로리 계산
+ */
+export function calculateRecommendedCalories(profile: UserProfile): number {
+  return computeNutritionRecommendation(profile).targetCalories;
 }
 
 /**

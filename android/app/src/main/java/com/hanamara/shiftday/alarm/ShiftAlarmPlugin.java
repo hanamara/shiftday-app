@@ -156,8 +156,10 @@ public class ShiftAlarmPlugin extends Plugin {
     @PluginMethod
     public void scheduleTestAlarm(PluginCall call) {
         int delaySeconds = call.getInt("delaySeconds", 5);
-        String label = call.getString("label", "무음·잠금화면 돌파 알람 테스트");
+        String label = call.getString("label", "전기기사 실기 기상 알람 테스트");
         boolean forceVolume = call.getBoolean("forceVolume", true);
+        String missionType = call.getString("missionType", "electrical_quiz");
+        int missionCount = Math.max(1, call.getInt("missionCount", 1));
 
         long triggerMs = System.currentTimeMillis() + Math.max(2, delaySeconds) * 1000L;
         String timeStr = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(triggerMs));
@@ -172,8 +174,29 @@ public class ShiftAlarmPlugin extends Plugin {
             5,
             true,
             forceVolume,
-            false
+            false,
+            missionType,
+            missionCount
         );
         call.resolve();
+    }
+
+    @PluginMethod
+    public void saveApiKeysBackup(PluginCall call) {
+        String keysJson = call.getString("keysJson", "{}");
+        AlarmScheduler.prefs(getContext())
+            .edit()
+            .putString(AlarmScheduler.KEY_BACKUP_KEYS_JSON, keysJson)
+            .apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void loadApiKeysBackup(PluginCall call) {
+        String keysJson = AlarmScheduler.prefs(getContext())
+            .getString(AlarmScheduler.KEY_BACKUP_KEYS_JSON, "{}");
+        JSObject ret = new JSObject();
+        ret.put("keysJson", keysJson);
+        call.resolve(ret);
     }
 }

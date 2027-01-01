@@ -3,6 +3,7 @@ import {
   AlarmClock,
   Bell,
   BellRing,
+  Briefcase,
   CheckCircle2,
   Moon,
   Plus,
@@ -12,9 +13,17 @@ import {
   Trash2,
   Volume2,
   X,
-  Briefcase,
+  Zap,
 } from 'lucide-react';
-import type { Alarm, AlarmSound, UserSettings, WorkShift, Workplace } from '../types';
+import type {
+  Alarm,
+  AlarmMissionType,
+  AlarmSound,
+  QuizProgress,
+  UserSettings,
+  WorkShift,
+  Workplace,
+} from '../types';
 import {
   computeNextShiftSleepAdvice,
   computeSleepCycleOptions,
@@ -38,6 +47,7 @@ interface AlarmsViewProps {
   alarms: Alarm[];
   shifts: WorkShift[];
   workplaces: Workplace[];
+  quizProgress: QuizProgress;
   settings: UserSettings;
   onAddAlarm: (alarm: Omit<Alarm, 'id'>) => void;
   onUpdateAlarm: (id: string, patch: Partial<Alarm>) => void;
@@ -52,11 +62,18 @@ const SOUND_LABELS: Record<AlarmSound, string> = {
   pulse: '강한 펄스',
 };
 
+const MISSION_LABELS: Record<AlarmMissionType, string> = {
+  none: '바로 끄기',
+  electrical_quiz: '⚡ 전기기사 실기 퀴즈',
+  math: '🔢 빠른 암산',
+};
+
 export const AlarmsView: React.FC<AlarmsViewProps> = ({
   now,
   alarms,
   shifts,
   workplaces,
+  quizProgress,
   settings,
   onAddAlarm,
   onUpdateAlarm,
@@ -70,6 +87,8 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   const [autoStartDay, setAutoStartDay] = useState(true);
   const [sound, setSound] = useState<AlarmSound>('chime');
   const [snoozeMinutes, setSnoozeMinutes] = useState(5);
+  const [missionType, setMissionType] = useState<AlarmMissionType>('electrical_quiz');
+  const [missionCount, setMissionCount] = useState(1);
 
   const [notifPermission, setNotifPermission] = useState<NotificationPermission>(
     typeof Notification !== 'undefined' ? Notification.permission : 'denied'
@@ -97,9 +116,11 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   }, [nativeAndroid, refreshNativePerms]);
 
   const handleNative5SecTest = async () => {
-    await scheduleNativeTestAlarm(5, '무음·잠금화면 돌파 알람 테스트');
-    setTestCountdownMsg('5초 뒤 네이티브 알람이 울립니다! 지금 화면을 끄거나 무음으로 테스트해 보세요.');
-    window.setTimeout(() => setTestCountdownMsg(null), 6000);
+    await scheduleNativeTestAlarm(5, '⚡ 전기기사 실기 기상 알람 테스트', 'electrical_quiz', 1);
+    setTestCountdownMsg(
+      '5초 뒤 잠금화면 전기기사 실기 퀴즈 알람이 울립니다! 지금 무음으로 바꾸고 화면을 꺼보세요.'
+    );
+    window.setTimeout(() => setTestCountdownMsg(null), 6500);
   };
 
   const sleepAdvice = useMemo(
@@ -131,6 +152,8 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       autoStartDay,
       sound,
       snoozeMinutes,
+      missionType,
+      missionCount: missionType === 'none' ? 1 : missionCount,
     });
     setShowModal(false);
   };
@@ -148,6 +171,8 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       autoStartDay: true,
       sound: 'chime',
       snoozeMinutes: 5,
+      missionType: 'electrical_quiz',
+      missionCount: 1,
       linkedShiftId,
     });
   };
@@ -174,9 +199,31 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
           </button>
         </div>
 
-        <p className="mt-3 text-[11px] text-slate-400 leading-relaxed">
-          알람을 해제할 때 <strong className="text-amber-300">"오늘 하루 시작"</strong>을 연동하면 기상 시각(T₀)이 자동 기록되어 식사 시간표와 권장 취침 시각이 즉시 갱신됩니다.
-        </p>
+        <div className="mt-3 flex items-center justify-between rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-200">
+          <span className="flex items-center gap-1.5">
+            <Zap className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            전기기사 실기 Anki 퀴즈 (누적 정답 {quizProgress.solvedTotal}문제 · 연속 {quizProgress.correctStreak})
+          </span>
+          <button
+            onClick={() =>
+              onTriggerTestAlarm({
+                id: 'preview-quiz',
+                label: '전기기사 실기 모의 기상 미션',
+                time: formatTime(now),
+                repeatDays: [],
+                enabled: false,
+                autoStartDay: false,
+                sound: 'chime',
+                snoozeMinutes: 5,
+                missionType: 'electrical_quiz',
+                missionCount: 1,
+              })
+            }
+            className="shrink-0 rounded-lg bg-amber-500 px-2 py-1 text-[10px] font-bold text-slate-950"
+          >
+            미리 풀기
+          </button>
+        </div>
 
         {!nativeAndroid && typeof Notification !== 'undefined' && notifPermission !== 'granted' && (
           <button
@@ -191,15 +238,15 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       {/* Android Native Lock-Screen & Silent-Mode Alarm Permission Checklist */}
       {nativeAndroid && nativePerms && (
         <section className="rounded-2xl border border-emerald-500/30 bg-slate-900/85 p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-              <Smartphone className="h-4 w-4" /> 안드로이드 잠금화면 · 무음 돌파 알람 상태
+              <Smartphone className="h-4 w-4" /> 잠금화면 · 무음 돌파 알람 상태
             </h3>
             <button
               onClick={handleNative5SecTest}
               className="rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/30"
             >
-              5초 뒤 잠금 테스트
+              5초 뒤 퀴즈 테스트
             </button>
           </div>
 
@@ -295,7 +342,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       {/* Quick 90-min Sleep Cycle Alarms */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
         <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5 mb-2.5">
-          <Moon className="h-3.5 w-3.5 text-purple-400" /> 지금 바로 잔다면? 원클릭 수면 사이클 알람
+          <Moon className="h-3.5 w-3.5 text-purple-400" /> 지금 잔다면? 원클릭 수면 사이클 알람 (전기기사 미션)
         </p>
         <div className="grid grid-cols-4 gap-1.5">
           {cycleOptions.map((opt) => (
@@ -321,7 +368,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
         {alarms.length === 0 ? (
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 py-8 text-center text-xs text-slate-400">
             <AlarmClock className="mx-auto h-8 w-8 text-slate-600 mb-2" />
-            등록된 알람이 없습니다. 위에서 새 알람이나 역산 알람을 추가해보세요.
+            등록된 알람이 없습니다.
           </div>
         ) : (
           alarms.map((alarm) => (
@@ -336,9 +383,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-extrabold font-mono text-white">
-                      {alarm.time}
-                    </span>
+                    <span className="text-2xl font-extrabold font-mono text-white">{alarm.time}</span>
                     <span className="text-xs font-semibold text-slate-300">{alarm.label}</span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -349,13 +394,25 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                           : '1회성'
                         : alarm.repeatDays.map((d) => WEEKDAYS[d]).join('·')}
                     </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-semibold ${
+                        alarm.missionType === 'electrical_quiz'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : alarm.missionType === 'math'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {MISSION_LABELS[alarm.missionType]}
+                      {alarm.missionType !== 'none' ? ` (${alarm.missionCount}문제)` : ''}
+                    </span>
                     {alarm.autoStartDay && (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
-                        <Sun className="h-2.5 w-2.5" /> 해제 시 하루 시작
+                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                        <Sun className="h-2.5 w-2.5" /> 하루 시작 연동
                       </span>
                     )}
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-400">
-                      {SOUND_LABELS[alarm.sound]} · 스누즈 {alarm.snoozeMinutes}분
+                      {SOUND_LABELS[alarm.sound]}
                     </span>
                   </div>
                 </div>
@@ -363,7 +420,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                 <button
                   onClick={() => onUpdateAlarm(alarm.id, { enabled: !alarm.enabled })}
                   aria-label="알람 켜기/끄기"
-                  className={`relative h-7 w-12 rounded-full transition ${
+                  className={`relative h-7 w-12 rounded-full transition shrink-0 ${
                     alarm.enabled ? 'bg-indigo-500' : 'bg-slate-700'
                   }`}
                 >
@@ -380,7 +437,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   onClick={() => onTriggerTestAlarm(alarm)}
                   className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-slate-700"
                 >
-                  <BellRing className="h-3 w-3" /> 알람 울림 테스트
+                  <BellRing className="h-3 w-3" /> 알람 미션 테스트
                 </button>
                 <button
                   onClick={() => onDeleteAlarm(alarm.id)}
@@ -399,7 +456,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <form
             onSubmit={handleCreateAlarm}
-            className="w-full max-w-md rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-4"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">새 알람 추가</h3>
@@ -425,32 +482,79 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   type="text"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="예: 기상, 알바 출근"
+                  placeholder="예: 출근 기상"
                   className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white"
                 />
               </div>
             </div>
 
+            {/* Wake-up Mission Selector */}
+            <div className="rounded-2xl border border-amber-500/30 bg-slate-950/70 p-3 space-y-2.5">
+              <p className="text-xs font-bold text-amber-300 flex items-center gap-1">
+                <Zap className="h-3.5 w-3.5" /> 기상 해제 미션 (확실히 깨기!)
+              </p>
+              <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                {(
+                  [
+                    { key: 'electrical_quiz', label: '⚡ 전기기사 실기' },
+                    { key: 'math', label: '🔢 빠른 암산' },
+                    { key: 'none', label: '바로 끄기' },
+                  ] as Array<{ key: AlarmMissionType; label: string }>
+                ).map((m) => (
+                  <button
+                    type="button"
+                    key={m.key}
+                    onClick={() => setMissionType(m.key)}
+                    className={`rounded-xl border py-2 px-1 font-bold transition ${
+                      missionType === m.key
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-800 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              {missionType !== 'none' && (
+                <div className="flex items-center justify-between text-xs text-slate-300">
+                  <span>맞춰야 할 문제 수 (모름 시 새 문제 출제)</span>
+                  <div className="flex gap-1">
+                    {[1, 2, 3].map((n) => (
+                      <button
+                        type="button"
+                        key={n}
+                        onClick={() => setMissionCount(n)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                          missionCount === n
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {n}문제
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div>
               <label className="text-xs text-slate-400">반복 요일 (미선택 시 1회성)</label>
               <div className="mt-1.5 grid grid-cols-7 gap-1">
-                {WEEKDAYS.map((w, idx) => {
-                  const active = repeatDays.includes(idx);
-                  return (
-                    <button
-                      type="button"
-                      key={w}
-                      onClick={() => toggleRepeatDay(idx)}
-                      className={`rounded-xl py-2 text-xs font-bold border transition ${
-                        active
-                          ? 'border-indigo-400 bg-indigo-600 text-white'
-                          : 'border-slate-800 bg-slate-950 text-slate-400'
-                      }`}
-                    >
-                      {w}
-                    </button>
-                  );
-                })}
+                {WEEKDAYS.map((w, idx) => (
+                  <button
+                    type="button"
+                    key={w}
+                    onClick={() => toggleRepeatDay(idx)}
+                    className={`rounded-xl py-2 text-xs font-bold border transition ${
+                      repeatDays.includes(idx)
+                        ? 'border-indigo-400 bg-indigo-600 text-white'
+                        : 'border-slate-800 bg-slate-950 text-slate-400'
+                    }`}
+                  >
+                    {w}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -470,8 +574,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => alarmAudio.playOnce(sound)}
-                    className="rounded-xl bg-slate-800 px-2.5 text-indigo-300 hover:bg-slate-700"
-                    title="미리 듣기"
+                    className="rounded-xl bg-slate-800 px-2.5 text-indigo-300"
                   >
                     <Volume2 className="h-4 w-4" />
                   </button>
@@ -487,7 +590,6 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   <option value={3}>3분</option>
                   <option value={5}>5분</option>
                   <option value={10}>10분</option>
-                  <option value={15}>15분</option>
                 </select>
               </div>
             </div>

@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import type { Alarm } from '../types';
+import type { Alarm, AlarmMissionType } from '../types';
 
 export interface NativeAlarmPermissionStatus {
   isNative: boolean;
@@ -11,8 +11,13 @@ export interface NativeAlarmPermissionStatus {
 }
 
 export interface PendingWakeUpResult {
-  wakeUpAtMs: number; // 0 if none
+  wakeUpAtMs: number;
   alarmId?: string;
+}
+
+export interface BackupApiKeys {
+  mfdsApiKey?: string;
+  geminiApiKey?: string;
 }
 
 interface ShiftAlarmPluginInterface {
@@ -23,7 +28,15 @@ interface ShiftAlarmPluginInterface {
   openExactAlarmSettings(): Promise<void>;
   openBatteryOptimizationSettings(): Promise<void>;
   openFullScreenIntentSettings(): Promise<void>;
-  scheduleTestAlarm(options: { delaySeconds: number; label: string; forceVolume: boolean }): Promise<void>;
+  scheduleTestAlarm(options: {
+    delaySeconds: number;
+    label: string;
+    forceVolume: boolean;
+    missionType: AlarmMissionType;
+    missionCount: number;
+  }): Promise<void>;
+  saveApiKeysBackup(options: { keysJson: string }): Promise<void>;
+  loadApiKeysBackup(): Promise<{ keysJson: string }>;
 }
 
 const ShiftAlarm = registerPlugin<ShiftAlarmPluginInterface>('ShiftAlarm');
@@ -105,7 +118,37 @@ export async function openNativeFullScreenSettings(): Promise<void> {
   await ShiftAlarm.openFullScreenIntentSettings();
 }
 
-export async function scheduleNativeTestAlarm(delaySeconds = 5, label = '무음/잠금화면 알람 테스트'): Promise<void> {
+export async function scheduleNativeTestAlarm(
+  delaySeconds = 5,
+  label = '전기기사 실기 기상 알람 테스트',
+  missionType: AlarmMissionType = 'electrical_quiz',
+  missionCount = 1
+): Promise<void> {
   if (!isAndroidNative()) return;
-  await ShiftAlarm.scheduleTestAlarm({ delaySeconds, label, forceVolume: true });
+  await ShiftAlarm.scheduleTestAlarm({
+    delaySeconds,
+    label,
+    forceVolume: true,
+    missionType,
+    missionCount,
+  });
+}
+
+export async function saveNativeApiKeysBackup(keys: BackupApiKeys): Promise<void> {
+  if (!isAndroidNative()) return;
+  try {
+    await ShiftAlarm.saveApiKeysBackup({ keysJson: JSON.stringify(keys) });
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadNativeApiKeysBackup(): Promise<BackupApiKeys> {
+  if (!isAndroidNative()) return {};
+  try {
+    const res = await ShiftAlarm.loadApiKeysBackup();
+    return JSON.parse(res?.keysJson || '{}') as BackupApiKeys;
+  } catch {
+    return {};
+  }
 }

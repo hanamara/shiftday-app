@@ -1,30 +1,48 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
+  Camera,
+  ChefHat,
   Clock,
+  Database,
   Flame,
   Globe,
   Heart,
+  Image as ImageIcon,
   Loader2,
   Plus,
   Search,
   Sparkles,
   Trash2,
+  User,
   Utensils,
+  Wand2,
   X,
-  Database,
 } from 'lucide-react';
 import type {
   DayCycle,
   FoodItem,
   MealLog,
   MealSlot,
+  NutritionGoal,
+  Recipe,
+  RecipeIngredient,
   UserSettings,
   WorkShift,
   Workplace,
 } from '../types';
-import { buildMealSchedule, formatTime, formatTimeWithDayHint } from '../utils/rhythm';
+import {
+  buildMealSchedule,
+  computeNutritionRecommendation,
+  formatTime,
+  formatTimeWithDayHint,
+} from '../utils/rhythm';
 import { searchAllFoodSources, searchLocalFoods } from '../utils/foodApi';
+import {
+  analyzeNutritionFromImage,
+  analyzeNutritionFromProductName,
+  compressImageToBase64,
+} from '../utils/aiNutrition';
 
 interface MealsViewProps {
   now: Date;
@@ -34,13 +52,18 @@ interface MealsViewProps {
   mealLogs: MealLog[];
   favoriteFoods: FoodItem[];
   customFoods: FoodItem[];
+  recipes: Recipe[];
   settings: UserSettings;
   initialSlot?: MealSlot | null;
   onConsumeInitialSlot?: () => void;
   onAddMealLog: (log: Omit<MealLog, 'id'>) => void;
   onDeleteMealLog: (id: string) => void;
   onToggleFavoriteFood: (food: FoodItem) => void;
-  onAddCustomFood: (food: Omit<FoodItem, 'id' | 'source'>) => FoodItem;
+  onAddCustomFood: (food: Omit<FoodItem, 'id' | 'source'>, source?: FoodItem['source']) => FoodItem;
+  onDeleteCustomFood: (id: string) => void;
+  onAddRecipe: (recipe: Omit<Recipe, 'id' | 'createdAt'>) => Recipe;
+  onDeleteRecipe: (id: string) => void;
+  onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onStartNewDay: (wakeDate?: Date) => void;
 }
 
@@ -53,9 +76,11 @@ const SLOT_META: Record<MealSlot, { label: string; emoji: string }> = {
 
 const SOURCE_BADGE: Record<FoodItem['source'], { text: string; cls: string }> = {
   builtin: { text: '한국음식 DB', cls: 'bg-slate-800 text-slate-300' },
-  openfoodfacts: { text: 'OpenFoodFacts API', cls: 'bg-emerald-500/20 text-emerald-300' },
-  mfds: { text: '식약처 공식 API', cls: 'bg-sky-500/20 text-sky-300' },
-  custom: { text: '내 음식', cls: 'bg-amber-500/20 text-amber-300' },
+  openfoodfacts: { text: 'OpenFoodFacts', cls: 'bg-emerald-500/20 text-emerald-300' },
+  mfds: { text: '식약처 공식', cls: 'bg-sky-500/20 text-sky-300' },
+  custom: { text: '내 제품', cls: 'bg-amber-500/20 text-amber-300' },
+  ai: { text: 'AI 분석 저장', cls: 'bg-purple-500/20 text-purple-300' },
+  recipe: { text: '내 레시피', cls: 'bg-pink-500/20 text-pink-300' },
 };
 
 export const MealsView: React.FC<MealsViewProps> = ({
@@ -66,6 +91,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   mealLogs,
   favoriteFoods,
   customFoods,
+  recipes,
   settings,
   initialSlot,
   onConsumeInitialSlot,
@@ -73,12 +99,19 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onDeleteMealLog,
   onToggleFavoriteFood,
   onAddCustomFood,
+  onDeleteCustomFood,
+  onAddRecipe,
+  onDeleteRecipe,
+  onUpdateSettings,
   onStartNewDay,
 }) => {
+  const [showProfilePanel, setShowProfilePanel] = useState(false);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [targetSlot, setTargetSlot] = useState<MealSlot>('breakfast');
-  const [searchMode, setSearchMode] = useState<'search' | 'favorites' | 'custom'>('search');
+  const [searchMode, setSearchMode] = useState<'search' | 'ai_photo' | 'recipes' | 'favorites'>('search');
 
+  // Search tab state
   const [query, setQuery] = useState('');
   const [includeOnlineApi, setIncludeOnlineApi] = useState(true);
   const [results, setResults] = useState<FoodItem[]>(() => searchLocalFoods('', customFoods));
@@ -89,13 +122,35 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
   const [servings, setServings] = useState(1);
 
-  // Custom Food Form
+  // AI Photo & Product Name Analyzer state
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const [aiProductHint, setAiProductHint] = useState('');
+  const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiNote, setAiNote] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Editable Form for AI / Custom Product
   const [cfName, setCfName] = useState('');
-  const [cfServing, setCfServing] = useState('1인분');
-  const [cfKcal, setCfKcal] = useState(350);
-  const [cfCarbs, setCfCarbs] = useState(40);
-  const [cfProtein, setCfProtein] = useState(15);
-  const [cfFat, setCfFat] = useState(12);
+  const [cfBrand, setCfBrand] = useState('');
+  const [cfServingSize, setCfServingSize] = useState(100);
+  const [cfServingUnit, setCfServingUnit] = useState('g (1개)');
+  const [cfKcal, setCfKcal] = useState(300);
+  const [cfCarbs, setCfCarbs] = useState(35);
+  const [cfProtein, setCfProtein] = useState(12);
+  const [cfFat, setCfFat] = useState(10);
+  const [cfSugar, setCfSugar] = useState(5);
+  const [cfSodium, setCfSodium] = useState(400);
+  const [cfSource, setCfSource] = useState<FoodItem['source']>('custom');
+
+  // Recipe Builder State
+  const [buildingRecipe, setBuildingRecipe] = useState(false);
+  const [recipeName, setRecipeName] = useState('');
+  const [recipeServings, setRecipeServings] = useState(1);
+  const [recipeMemo, setRecipeMemo] = useState('');
+  const [recipeIngredients, setRecipeIngredients] = useState<RecipeIngredient[]>([]);
+  const [ingQuery, setIngQuery] = useState('');
 
   useEffect(() => {
     if (initialSlot) {
@@ -105,7 +160,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
     }
   }, [initialSlot, onConsumeInitialSlot]);
 
-  // Debounced hybrid search (Local + Open Food Facts + MFDS)
+  // Debounced hybrid search
   useEffect(() => {
     if (!modalOpen || searchMode !== 'search') return;
     const localImmediate = searchLocalFoods(query, customFoods);
@@ -142,6 +197,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
     };
   }, [query, includeOnlineApi, customFoods, settings.mfdsApiKey, modalOpen, searchMode]);
 
+  const nutritionRec = useMemo(
+    () => computeNutritionRecommendation(settings.profile),
+    [settings.profile]
+  );
+
   const mealSchedule = useMemo(
     () => (activeCycle ? buildMealSchedule(activeCycle, settings, shifts, workplaces) : []),
     [activeCycle, settings, shifts, workplaces]
@@ -171,20 +231,29 @@ export const MealsView: React.FC<MealsViewProps> = ({
     [activeLogs]
   );
 
-  const macroGoals = useMemo(() => {
-    const kcal = settings.dailyCalorieGoal;
-    return {
-      carbs: Math.round((kcal * (settings.macroRatios.carbs / 100)) / 4),
-      protein: Math.round((kcal * (settings.macroRatios.protein / 100)) / 4),
-      fat: Math.round((kcal * (settings.macroRatios.fat / 100)) / 9),
-    };
-  }, [settings]);
+  // Personalized coaching tip based on body profile & current intake
+  const coachingTip = useMemo(() => {
+    const remainProtein = Math.round(nutritionRec.proteinG - totals.protein);
+    const remainKcal = settings.dailyCalorieGoal - totals.calories;
+    if (totals.calories === 0) {
+      return `내 신체 기준(${nutritionRec.goalLabel}) 권장 섭취: ${nutritionRec.targetCalories} kcal · 단백질 ${nutritionRec.proteinG}g`;
+    }
+    if (remainKcal < -150) {
+      return `목표 칼로리를 ${Math.abs(remainKcal)} kcal 초과했어요. 다음 끼니는 가벼운 단백질 위주로 조절해 보세요.`;
+    }
+    if (remainProtein >= 25) {
+      return `권장 단백질까지 ${remainProtein}g 남았어요! 닭가슴살·계란·그릭요거트·프로틴을 추천합니다.`;
+    }
+    return `균형 있게 잘 드시고 있어요! 남은 칼로리 ${Math.max(0, remainKcal)} kcal 내에서 마무리하세요.`;
+  }, [nutritionRec, totals, settings.dailyCalorieGoal]);
 
-  const openModalForSlot = (slot: MealSlot) => {
+  const openModalForSlot = (slot: MealSlot, mode: 'search' | 'ai_photo' | 'recipes' | 'favorites' = 'search') => {
     setTargetSlot(slot);
     setSelectedFood(null);
     setServings(1);
-    setSearchMode('search');
+    setSearchMode(mode);
+    setAiError(null);
+    setAiNote(null);
     setModalOpen(true);
   };
 
@@ -203,26 +272,175 @@ export const MealsView: React.FC<MealsViewProps> = ({
       carbs: Math.round(selectedFood.carbs * ratio * 10) / 10,
       protein: Math.round(selectedFood.protein * ratio * 10) / 10,
       fat: Math.round(selectedFood.fat * ratio * 10) / 10,
+      sugar: selectedFood.sugar ? Math.round(selectedFood.sugar * ratio * 10) / 10 : undefined,
+      sodium: selectedFood.sodium ? Math.round(selectedFood.sodium * ratio) : undefined,
       source: selectedFood.source,
     });
     setSelectedFood(null);
     setModalOpen(false);
   };
 
-  const handleSaveCustomFood = (e: React.FormEvent) => {
+  const applyAiResultToForm = (food: Omit<FoodItem, 'id' | 'source'>, note: string) => {
+    setCfName(food.name);
+    setCfBrand(food.brand ?? '');
+    setCfServingSize(food.servingSize);
+    setCfServingUnit(food.servingUnit);
+    setCfKcal(food.calories);
+    setCfCarbs(food.carbs);
+    setCfProtein(food.protein);
+    setCfFat(food.fat);
+    setCfSugar(food.sugar ?? 0);
+    setCfSodium(food.sodium ?? 0);
+    setCfSource('ai');
+    setAiNote(note);
+  };
+
+  const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setAiError(null);
+    setAiNote(null);
+    setAiLoading(true);
+    try {
+      const { base64, mimeType, previewUrl } = await compressImageToBase64(file);
+      setAiPreviewUrl(previewUrl);
+      const res = await analyzeNutritionFromImage(
+        base64,
+        mimeType,
+        settings.geminiApiKey,
+        aiProductHint.trim() || undefined
+      );
+      applyAiResultToForm(res.food, res.note);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : '사진 분석 중 오류가 발생했습니다.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleAnalyzeByProductName = async () => {
+    if (!aiProductHint.trim()) {
+      setAiError('제품명이나 음식 이름을 입력해 주세요.');
+      return;
+    }
+    setAiError(null);
+    setAiNote(null);
+    setAiLoading(true);
+    try {
+      const res = await analyzeNutritionFromProductName(aiProductHint, settings.geminiApiKey);
+      applyAiResultToForm(res.food, res.note);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : '제품명 분석에 실패했습니다.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleSaveCustomProduct = (e: React.FormEvent, alsoLogToday: boolean) => {
     e.preventDefault();
     if (!cfName.trim()) return;
-    const created = onAddCustomFood({
-      name: cfName.trim(),
-      servingSize: 1,
-      servingUnit: cfServing.trim() || '인분',
-      calories: Math.max(0, Math.round(cfKcal)),
-      carbs: Math.max(0, Number(cfCarbs) || 0),
-      protein: Math.max(0, Number(cfProtein) || 0),
-      fat: Math.max(0, Number(cfFat) || 0),
-    });
+    const created = onAddCustomFood(
+      {
+        name: cfName.trim(),
+        brand: cfBrand.trim() || undefined,
+        servingSize: Math.max(1, Number(cfServingSize) || 100),
+        servingUnit: cfServingUnit.trim() || 'g',
+        calories: Math.max(0, Math.round(cfKcal)),
+        carbs: Math.max(0, Number(cfCarbs) || 0),
+        protein: Math.max(0, Number(cfProtein) || 0),
+        fat: Math.max(0, Number(cfFat) || 0),
+        sugar: cfSugar > 0 ? cfSugar : undefined,
+        sodium: cfSodium > 0 ? cfSodium : undefined,
+      },
+      cfSource
+    );
+    setAiPreviewUrl(null);
+    setAiProductHint('');
     setCfName('');
-    setSelectedFood(created);
+    setAiNote(null);
+
+    if (alsoLogToday) {
+      setSelectedFood(created);
+      setServings(1);
+    } else {
+      setSearchMode('recipes');
+    }
+  };
+
+  // Recipe Builder helpers
+  const ingSearchPool = useMemo(
+    () => searchLocalFoods(ingQuery, customFoods).slice(0, 8),
+    [ingQuery, customFoods]
+  );
+
+  const addIngredientToRecipe = (food: FoodItem) => {
+    setRecipeIngredients((prev) => [
+      ...prev,
+      {
+        id: `ri-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        foodName: food.name,
+        servingLabel: `${food.servingSize}${food.servingUnit}`,
+        servings: 1,
+        calories: food.calories,
+        carbs: food.carbs,
+        protein: food.protein,
+        fat: food.fat,
+        sugar: food.sugar,
+        sodium: food.sodium,
+      },
+    ]);
+  };
+
+  const recipeTotals = useMemo(
+    () =>
+      recipeIngredients.reduce(
+        (acc, i) => ({
+          cal: acc.cal + Math.round(i.calories * i.servings),
+          carbs: Math.round((acc.carbs + i.carbs * i.servings) * 10) / 10,
+          protein: Math.round((acc.protein + i.protein * i.servings) * 10) / 10,
+          fat: Math.round((acc.fat + i.fat * i.servings) * 10) / 10,
+        }),
+        { cal: 0, carbs: 0, protein: 0, fat: 0 }
+      ),
+    [recipeIngredients]
+  );
+
+  const handleSaveRecipe = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recipeName.trim() || recipeIngredients.length === 0) return;
+    onAddRecipe({
+      name: recipeName.trim(),
+      servingsCount: Math.max(1, Number(recipeServings) || 1),
+      ingredients: recipeIngredients,
+      totalCalories: recipeTotals.cal,
+      totalCarbs: recipeTotals.carbs,
+      totalProtein: recipeTotals.protein,
+      totalFat: recipeTotals.fat,
+      memo: recipeMemo.trim() || undefined,
+    });
+    setRecipeName('');
+    setRecipeServings(1);
+    setRecipeMemo('');
+    setRecipeIngredients([]);
+    setBuildingRecipe(false);
+  };
+
+  const selectRecipeAsFood = (rcp: Recipe) => {
+    const div = Math.max(1, rcp.servingsCount);
+    setSelectedFood({
+      id: rcp.id,
+      name: rcp.name,
+      category: '내 레시피',
+      servingSize: 1,
+      servingUnit: `인분 (총 ${div}인분 중)`,
+      calories: Math.round(rcp.totalCalories / div),
+      carbs: Math.round((rcp.totalCarbs / div) * 10) / 10,
+      protein: Math.round((rcp.totalProtein / div) * 10) / 10,
+      fat: Math.round((rcp.totalFat / div) * 10) / 10,
+      source: 'recipe',
+    });
     setServings(1);
   };
 
@@ -238,7 +456,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
         <Utensils className="mx-auto h-10 w-10 text-amber-400" />
         <h2 className="mt-3 text-base font-bold text-white">기상 후 식사 시간표가 생성됩니다</h2>
         <p className="mt-1 text-xs text-slate-400">
-          오늘 하루를 시작하면 기상 시각(T₀)을 기준으로 적정 아침·점심·저녁 시간과 칼로리 목표가 열립니다.
+          오늘 하루를 시작하면 기상 시각(T₀)을 기준으로 적정 아침·점심·저녁 시간과 맞춤 칼로리가 열립니다.
         </p>
         <button
           onClick={() => onStartNewDay(new Date())}
@@ -252,7 +470,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Calorie & Macro Dashboard */}
+      {/* Calorie & Personalized Nutrition Dashboard */}
       <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-emerald-950/35 to-slate-900 border border-emerald-500/25 p-5 shadow-xl">
         <div className="flex items-center justify-between">
           <div>
@@ -279,7 +497,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 : `${Math.abs(remainingKcal).toLocaleString()} kcal 초과`}
             </span>
             <p className="mt-1 text-[10px] text-slate-400">
-              기상 {formatTime(activeCycle.wakeUpAt)} 기준 집계
+              기상 {formatTime(activeCycle.wakeUpAt)} 기준
             </p>
           </div>
         </div>
@@ -295,12 +513,12 @@ export const MealsView: React.FC<MealsViewProps> = ({
           />
         </div>
 
-        {/* Macros */}
+        {/* Personalized Macros based on Gender/Age/Weight/Goal */}
         <div className="mt-4 grid grid-cols-3 gap-2.5">
           {[
-            { label: '탄수화물', val: totals.carbs, goal: macroGoals.carbs, color: 'bg-sky-400' },
-            { label: '단백질', val: totals.protein, goal: macroGoals.protein, color: 'bg-emerald-400' },
-            { label: '지방', val: totals.fat, goal: macroGoals.fat, color: 'bg-amber-400' },
+            { label: '탄수화물', val: totals.carbs, goal: nutritionRec.carbsG, color: 'bg-sky-400' },
+            { label: '단백질', val: totals.protein, goal: nutritionRec.proteinG, color: 'bg-emerald-400' },
+            { label: '지방', val: totals.fat, goal: nutritionRec.fatG, color: 'bg-amber-400' },
           ].map((m) => (
             <div key={m.label} className="rounded-xl bg-slate-950/60 p-2.5 border border-slate-800/80">
               <div className="flex justify-between text-[11px]">
@@ -313,26 +531,137 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   style={{ width: `${Math.min(100, Math.round((m.val / Math.max(1, m.goal)) * 100))}%` }}
                 />
               </div>
-              <p className="mt-1 text-[10px] text-slate-500 text-right">목표 {m.goal}g</p>
+              <p className="mt-1 text-[10px] text-slate-500 text-right">추천 {m.goal}g</p>
             </div>
           ))}
         </div>
+
+        {/* Coaching Tip & Quick Body Profile Toggle */}
+        <div className="mt-3 rounded-2xl bg-slate-950/65 border border-slate-800 px-3 py-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] text-emerald-200 leading-relaxed">{coachingTip}</p>
+            <button
+              onClick={() => setShowProfilePanel((v) => !v)}
+              className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              <User className="h-3 w-3 text-emerald-400" />
+              {showProfilePanel ? '닫기' : '내 신체정보'}
+            </button>
+          </div>
+
+          {showProfilePanel && (
+            <div className="mt-3 space-y-2.5 border-t border-slate-800 pt-3 text-xs">
+              <div className="grid grid-cols-4 gap-2">
+                <div>
+                  <label className="text-[10px] text-slate-400">성별</label>
+                  <select
+                    value={settings.profile.gender}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        profile: { ...settings.profile, gender: e.target.value as 'male' | 'female' },
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="male">남성</option>
+                    <option value="female">여성</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-400">연령(세)</label>
+                  <input
+                    type="number"
+                    value={settings.profile.age}
+                    onChange={(e) =>
+                      onUpdateSettings({ profile: { ...settings.profile, age: Number(e.target.value) || 24 } })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-400">키(cm)</label>
+                  <input
+                    type="number"
+                    value={settings.profile.heightCm}
+                    onChange={(e) =>
+                      onUpdateSettings({ profile: { ...settings.profile, heightCm: Number(e.target.value) || 175 } })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-400">체중(kg)</label>
+                  <input
+                    type="number"
+                    value={settings.profile.weightKg}
+                    onChange={(e) =>
+                      onUpdateSettings({ profile: { ...settings.profile, weightKg: Number(e.target.value) || 70 } })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { key: 'lose', label: '체지방 감량' },
+                    { key: 'maintain', label: '체중 유지' },
+                    { key: 'gain', label: '근육 증량' },
+                  ] as Array<{ key: NutritionGoal; label: string }>
+                ).map((g) => (
+                  <button
+                    key={g.key}
+                    onClick={() =>
+                      onUpdateSettings({ profile: { ...settings.profile, goal: g.key } })
+                    }
+                    className={`rounded-xl border py-1.5 text-[11px] font-bold ${
+                      settings.profile.goal === g.key
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-800 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-slate-300">
+                <span>
+                  BMR {nutritionRec.bmr} · 추천 <strong className="text-emerald-300">{nutritionRec.targetCalories} kcal</strong>
+                </span>
+                <button
+                  onClick={() => {
+                    onUpdateSettings({ dailyCalorieGoal: nutritionRec.targetCalories });
+                    setShowProfilePanel(false);
+                  }}
+                  className="rounded-lg bg-emerald-500 px-3 py-1 text-[11px] font-bold text-slate-950"
+                >
+                  맞춤 목표 적용
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
-      {/* Free API Status Pill */}
-      <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-[11px] text-slate-300">
-        <span className="flex items-center gap-1.5">
-          <Globe className="h-3.5 w-3.5 text-emerald-400" />
-          무료 API 연결: <strong className="text-emerald-300">Open Food Facts</strong>
-          {settings.mfdsApiKey ? (
-            <span className="text-sky-300 font-semibold"> + 식약처 DB</span>
-          ) : (
-            <span className="text-slate-500"> (설정에서 식약처 무료 키 추가 가능)</span>
-          )}
-        </span>
+      {/* Quick Action Bar: Photo/AI Product + My Recipes */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <button
+          onClick={() => openModalForSlot('lunch', 'ai_photo')}
+          className="flex items-center justify-center gap-1.5 rounded-2xl border border-purple-500/35 bg-purple-950/30 py-3 px-3 text-xs font-bold text-purple-200 hover:bg-purple-950/50 transition"
+        >
+          <Camera className="h-4 w-4 text-purple-400" /> 사진 · 제품명 AI 분석
+        </button>
+        <button
+          onClick={() => openModalForSlot('lunch', 'recipes')}
+          className="flex items-center justify-center gap-1.5 rounded-2xl border border-amber-500/35 bg-amber-950/25 py-3 px-3 text-xs font-bold text-amber-200 hover:bg-amber-950/40 transition"
+        >
+          <ChefHat className="h-4 w-4 text-amber-400" /> 내 레시피 · 제품 ({recipes.length + customFoods.length})
+        </button>
       </div>
 
-      {/* Meal Slots (Breakfast, Lunch, Dinner, Snack) */}
+      {/* Meal Slots */}
       <div className="space-y-3">
         {(['breakfast', 'lunch', 'dinner', 'snack'] as MealSlot[]).map((slot) => {
           const meta = SLOT_META[slot];
@@ -341,10 +670,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
           const slotKcal = logs.reduce((s, l) => s + l.calories, 0);
 
           return (
-            <section
-              key={slot}
-              className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
-            >
+            <section key={slot} className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
@@ -358,7 +684,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   {sched && (
                     <p className="mt-0.5 text-[11px] text-slate-400 flex items-center gap-1">
                       <Clock className="h-3 w-3 text-amber-400" />
-                      적정 식사 시각:{' '}
+                      적정 시각:{' '}
                       <strong className="text-amber-300">
                         {formatTimeWithDayHint(sched.recommendedAt, now.toISOString())}
                       </strong>{' '}
@@ -368,7 +694,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 </div>
 
                 <button
-                  onClick={() => openModalForSlot(slot)}
+                  onClick={() => openModalForSlot(slot, 'search')}
                   className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition"
                 >
                   <Plus className="h-3.5 w-3.5" /> 추가
@@ -418,31 +744,38 @@ export const MealsView: React.FC<MealsViewProps> = ({
         })}
       </div>
 
-      {/* Modal: Food Search (Free APIs + Korean Built-in DB + Custom) */}
+      {/* Modal: Unified Food Search + AI Photo/Name + Recipes + Favorites */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-md flex-col rounded-3xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
+          <div className="flex max-h-[92vh] w-full max-w-md flex-col rounded-3xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-              <div>
-                <h3 className="text-base font-bold text-white">
-                  {SLOT_META[targetSlot].emoji} {SLOT_META[targetSlot].label} 기록
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  음식명 또는 바코드 번호(8~14자리)로 무료 칼로리 검색
-                </p>
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <span className="text-base">{SLOT_META[targetSlot].emoji}</span>
+                <select
+                  value={targetSlot}
+                  onChange={(e) => setTargetSlot(e.target.value as MealSlot)}
+                  className="rounded-lg bg-slate-800 px-2 py-1 text-xs font-bold text-white outline-none"
+                >
+                  {(Object.keys(SLOT_META) as MealSlot[]).map((k) => (
+                    <option key={k} value={k}>
+                      {SLOT_META[k].label}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            {/* Mode Tabs */}
-            <div className="grid grid-cols-3 gap-1 bg-slate-950 p-1.5 mx-4 mt-3 rounded-2xl text-xs font-semibold">
+            {/* 4 Mode Tabs */}
+            <div className="grid grid-cols-4 gap-1 bg-slate-950 p-1.5 mx-3.5 mt-3 rounded-2xl text-[11px] font-semibold">
               {[
-                { key: 'search' as const, label: '통합 검색' },
-                { key: 'favorites' as const, label: `즐겨찾기 (${favoriteFoods.length})` },
-                { key: 'custom' as const, label: '직접 등록' },
+                { key: 'search' as const, label: '통합검색' },
+                { key: 'ai_photo' as const, label: '📸 사진/AI' },
+                { key: 'recipes' as const, label: '🍳 레시피' },
+                { key: 'favorites' as const, label: `❤️ (${favoriteFoods.length})` },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -492,7 +825,6 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     </button>
                   </div>
 
-                  {/* Serving Multiplier */}
                   <div>
                     <label className="text-xs text-slate-400">먹은 양 (인분/배수)</label>
                     <div className="mt-1.5 flex gap-1.5">
@@ -520,7 +852,6 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Calculated Nutrition Preview */}
                   <div className="grid grid-cols-4 gap-2 rounded-xl bg-slate-900 p-3 text-center">
                     <div>
                       <p className="text-[10px] text-slate-400">칼로리</p>
@@ -557,7 +888,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     </button>
                     <button
                       onClick={confirmAddFood}
-                      className="flex-1 rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition"
+                      className="flex-1 rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                     >
                       {SLOT_META[targetSlot].label}에 추가하기
                     </button>
@@ -571,7 +902,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       type="text"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      placeholder="예: 김치찌개, 삼각김밥, 신라면, 바코드..."
+                      placeholder="음식명 또는 바코드 번호(8~14자리)..."
                       autoFocus
                       className="w-full rounded-2xl border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-10 text-sm text-white outline-none focus:border-indigo-500"
                     />
@@ -580,17 +911,16 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={includeOnlineApi}
-                        onChange={(e) => setIncludeOnlineApi(e.target.checked)}
-                        className="accent-emerald-500"
-                      />
-                      <span>무료 외부 API 실시간 검색 (OpenFoodFacts{settings.mfdsApiKey ? ' + 식약처' : ''})</span>
-                    </label>
-                  </div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 px-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeOnlineApi}
+                      onChange={(e) => setIncludeOnlineApi(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <Globe className="h-3 w-3 text-emerald-400" />
+                    <span>무료 외부 API 실시간 검색 (OpenFoodFacts{settings.mfdsApiKey ? ' + 식약처' : ''})</span>
+                  </label>
 
                   {apiWarnings.length > 0 && (
                     <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-300">
@@ -600,9 +930,9 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
                   <div className="space-y-1.5">
                     {results.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-slate-400">
+                      <div className="py-6 text-center text-xs text-slate-400">
                         <Database className="mx-auto h-7 w-7 text-slate-600 mb-2" />
-                        검색 결과가 없습니다. [직접 등록] 탭에서 바로 추가할 수 있어요!
+                        검색 결과가 없습니다. [📸 사진/AI] 탭에서 제품명이나 사진으로 자동 등록해 보세요!
                       </div>
                     ) : (
                       results.map((item) => {
@@ -638,7 +968,377 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     )}
                   </div>
                 </>
-              ) : searchMode === 'favorites' ? (
+              ) : searchMode === 'ai_photo' ? (
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-purple-500/30 bg-purple-950/25 p-3 space-y-2.5">
+                    <p className="text-xs font-bold text-purple-200 flex items-center gap-1.5">
+                      <Sparkles className="h-4 w-4 text-purple-400" /> 사진 촬영 또는 제품명으로 영양성분 자동 분석
+                    </p>
+
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={aiProductHint}
+                        onChange={(e) => setAiProductHint(e.target.value)}
+                        placeholder="제품명 입력 (예: 빙그레 바나나맛우유)"
+                        className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={handleAnalyzeByProductName}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-purple-600 px-3 py-2 text-xs font-bold text-white hover:bg-purple-500 disabled:opacity-50"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" /> 제품명 조회
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        <Camera className="h-4 w-4" /> 영양성분표 촬영
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={() => galleryInputRef.current?.click()}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                      >
+                        <ImageIcon className="h-4 w-4" /> 앨범에서 선택
+                      </button>
+                      <input
+                        ref={cameraInputRef}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={handlePhotoSelected}
+                        className="hidden"
+                      />
+                      <input
+                        ref={galleryInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handlePhotoSelected}
+                        className="hidden"
+                      />
+                    </div>
+
+                    {aiLoading && (
+                      <div className="flex items-center justify-center gap-2 py-2 text-xs text-purple-300">
+                        <Loader2 className="h-4 w-4 animate-spin" /> AI가 영양성분을 분석하고 있습니다...
+                      </div>
+                    )}
+
+                    {aiPreviewUrl && (
+                      <img
+                        src={aiPreviewUrl}
+                        alt="업로드된 식품 사진"
+                        className="mx-auto max-h-32 rounded-xl border border-slate-700 object-contain"
+                      />
+                    )}
+
+                    {aiError && (
+                      <p className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-[11px] text-rose-300">
+                        {aiError}
+                      </p>
+                    )}
+
+                    {aiNote && (
+                      <p className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-[11px] text-emerald-300">
+                        ✨ {aiNote}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Editable Nutrition Form -> Save to My Products permanently */}
+                  <form onSubmit={(e) => handleSaveCustomProduct(e, true)} className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="text-[11px] text-slate-400">제품/음식 이름</label>
+                        <input
+                          type="text"
+                          required
+                          value={cfName}
+                          onChange={(e) => setCfName(e.target.value)}
+                          placeholder="자동 채워짐 또는 직접 입력"
+                          className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-400">브랜드</label>
+                        <input
+                          type="text"
+                          value={cfBrand}
+                          onChange={(e) => setCfBrand(e.target.value)}
+                          placeholder="선택"
+                          className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-[11px] text-slate-400">제공량</label>
+                        <input
+                          type="number"
+                          value={cfServingSize}
+                          onChange={(e) => setCfServingSize(Number(e.target.value))}
+                          className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-400">단위</label>
+                        <input
+                          type="text"
+                          value={cfServingUnit}
+                          onChange={(e) => setCfServingUnit(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-emerald-400 font-bold">칼로리(kcal)</label>
+                        <input
+                          type="number"
+                          required
+                          value={cfKcal}
+                          onChange={(e) => setCfKcal(Number(e.target.value))}
+                          className="mt-1 w-full rounded-xl border border-emerald-500/40 bg-slate-950 px-2.5 py-2 text-xs font-bold text-emerald-300"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {[
+                        { label: '탄수(g)', val: cfCarbs, set: setCfCarbs },
+                        { label: '단백(g)', val: cfProtein, set: setCfProtein },
+                        { label: '지방(g)', val: cfFat, set: setCfFat },
+                        { label: '당류(g)', val: cfSugar, set: setCfSugar },
+                        { label: '나트륨', val: cfSodium, set: setCfSodium },
+                      ].map((f) => (
+                        <div key={f.label}>
+                          <label className="text-[10px] text-slate-400">{f.label}</label>
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={f.val}
+                            onChange={(e) => f.set(Number(e.target.value))}
+                            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1.5 text-[11px] text-white"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={(e) => handleSaveCustomProduct(e, false)}
+                        className="rounded-xl border border-slate-700 bg-slate-800 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                      >
+                        내 제품에만 저장
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                      >
+                        저장 & 오늘 식단 기록
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              ) : searchMode === 'recipes' ? (
+                <div className="space-y-3">
+                  {buildingRecipe ? (
+                    <form onSubmit={handleSaveRecipe} className="space-y-3 rounded-2xl border border-amber-500/30 bg-slate-950/80 p-3.5">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold text-amber-300">🍳 새 요리 레시피 만들기</h4>
+                        <button
+                          type="button"
+                          onClick={() => setBuildingRecipe(false)}
+                          className="text-xs text-slate-400"
+                        >
+                          취소
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={recipeName}
+                          onChange={(e) => setRecipeName(e.target.value)}
+                          placeholder="레시피 이름 (예: 참치계란덮밥)"
+                          className="col-span-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          value={recipeServings}
+                          onChange={(e) => setRecipeServings(Number(e.target.value))}
+                          placeholder="몇 인분"
+                          title="총 인분 수"
+                          className="rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white"
+                        />
+                      </div>
+
+                      {/* Search ingredients to add */}
+                      <div>
+                        <input
+                          type="text"
+                          value={ingQuery}
+                          onChange={(e) => setIngQuery(e.target.value)}
+                          placeholder="재료 검색 후 탭하여 추가 (햇반, 계란, 닭가슴살...)"
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        />
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {ingSearchPool.map((f) => (
+                            <button
+                              type="button"
+                              key={f.id}
+                              onClick={() => addIngredientToRecipe(f)}
+                              className="rounded-lg bg-slate-800 px-2 py-1 text-[10px] text-slate-200 hover:bg-indigo-600"
+                            >
+                              + {f.name} ({f.calories})
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Selected Ingredients */}
+                      {recipeIngredients.length > 0 && (
+                        <div className="space-y-1.5 border-t border-slate-800 pt-2">
+                          {recipeIngredients.map((ing) => (
+                            <div
+                              key={ing.id}
+                              className="flex items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <span className="truncate text-slate-200">{ing.foodName}</span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="number"
+                                  step={0.5}
+                                  min={0.5}
+                                  value={ing.servings}
+                                  onChange={(e) =>
+                                    setRecipeIngredients((prev) =>
+                                      prev.map((x) =>
+                                        x.id === ing.id
+                                          ? { ...x, servings: Math.max(0.1, Number(e.target.value) || 1) }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                  className="w-12 rounded bg-slate-800 px-1 py-0.5 text-center text-[10px] text-white"
+                                />
+                                <span className="text-emerald-300 font-bold">
+                                  {Math.round(ing.calories * ing.servings)}kcal
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRecipeIngredients((prev) => prev.filter((x) => x.id !== ing.id))
+                                  }
+                                  className="text-rose-400"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          <p className="text-right text-[11px] font-bold text-amber-300">
+                            총 {recipeTotals.cal} kcal (1인분 당 {Math.round(recipeTotals.cal / Math.max(1, recipeServings))} kcal · 단 {Math.round((recipeTotals.protein / Math.max(1, recipeServings)) * 10) / 10}g)
+                          </p>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={recipeIngredients.length === 0}
+                        className="w-full rounded-xl bg-amber-500 py-2.5 text-xs font-bold text-slate-950 disabled:opacity-40"
+                      >
+                        내 레시피로 저장하기
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      onClick={() => setBuildingRecipe(true)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-amber-500/40 bg-amber-500/10 py-3 text-xs font-bold text-amber-300 hover:bg-amber-500/20"
+                    >
+                      <Plus className="h-4 w-4" /> 새 요리 레시피 만들기 (재료 합산)
+                    </button>
+                  )}
+
+                  {/* Saved Recipes */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold text-slate-400">저장된 내 레시피 ({recipes.length})</p>
+                    {recipes.map((rcp) => (
+                      <div
+                        key={rcp.id}
+                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2.5"
+                      >
+                        <button
+                          onClick={() => selectRecipeAsFood(rcp)}
+                          className="flex-1 text-left min-w-0 pr-2"
+                        >
+                          <p className="text-xs font-bold text-white truncate">🍳 {rcp.name}</p>
+                          <p className="text-[10px] text-slate-400">
+                            1인분 {Math.round(rcp.totalCalories / Math.max(1, rcp.servingsCount))} kcal · 단{' '}
+                            {Math.round((rcp.totalProtein / Math.max(1, rcp.servingsCount)) * 10) / 10}g · 재료{' '}
+                            {rcp.ingredients.length}개
+                          </p>
+                        </button>
+                        <button
+                          onClick={() => onDeleteRecipe(rcp.id)}
+                          className="p-1 text-slate-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Saved Custom / AI Products */}
+                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <p className="text-[11px] font-bold text-slate-400">
+                      사진/AI · 직접 저장한 내 제품 ({customFoods.length})
+                    </p>
+                    {customFoods.length === 0 ? (
+                      <p className="text-center text-[11px] text-slate-500 py-3">
+                        [📸 사진/AI] 탭에서 자주 먹는 제품을 저장해 두면 이곳에 보관됩니다.
+                      </p>
+                    ) : (
+                      customFoods.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2.5"
+                        >
+                          <button
+                            onClick={() => {
+                              setSelectedFood(item);
+                              setServings(1);
+                            }}
+                            className="flex-1 text-left min-w-0 pr-2"
+                          >
+                            <p className="text-xs font-bold text-white truncate">{item.name}</p>
+                            <p className="text-[10px] text-slate-400">
+                              {item.calories} kcal · 탄{item.carbs} 단{item.protein} 지{item.fat}
+                            </p>
+                          </button>
+                          <button
+                            onClick={() => onDeleteCustomFood(item.id)}
+                            className="p-1 text-slate-500 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : (
                 <div className="space-y-1.5">
                   {favoriteFoods.length === 0 ? (
                     <p className="py-8 text-center text-xs text-slate-400">
@@ -668,87 +1368,6 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     ))
                   )}
                 </div>
-              ) : (
-                <form onSubmit={handleSaveCustomFood} className="space-y-3">
-                  <div className="rounded-xl bg-indigo-500/10 border border-indigo-500/20 p-3 text-[11px] text-indigo-200 flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 shrink-0" />
-                    등록한 음식은 내 로컬 DB에 저장되어 다음에도 검색으로 바로 꺼낼 수 있어요.
-                  </div>
-                  <div>
-                    <label className="text-xs text-slate-400">음식 이름</label>
-                    <input
-                      type="text"
-                      required
-                      value={cfName}
-                      onChange={(e) => setCfName(e.target.value)}
-                      placeholder="예: 집밥 계란볶음밥"
-                      className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-xs text-slate-400">1회 기준 단위</label>
-                      <input
-                        type="text"
-                        value={cfServing}
-                        onChange={(e) => setCfServing(e.target.value)}
-                        className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs text-slate-400">칼로리 (kcal)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        required
-                        value={cfKcal}
-                        onChange={(e) => setCfKcal(Number(e.target.value))}
-                        className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none"
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="text-[11px] text-slate-400">탄수화물(g)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={0.5}
-                        value={cfCarbs}
-                        onChange={(e) => setCfCarbs(Number(e.target.value))}
-                        className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-slate-400">단백질(g)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={0.5}
-                        value={cfProtein}
-                        onChange={(e) => setCfProtein(Number(e.target.value))}
-                        className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] text-slate-400">지방(g)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={0.5}
-                        value={cfFat}
-                        onChange={(e) => setCfFat(Number(e.target.value))}
-                        className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    className="w-full rounded-2xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500"
-                  >
-                    내 음식으로 저장하고 기록하기
-                  </button>
-                </form>
               )}
             </div>
           </div>

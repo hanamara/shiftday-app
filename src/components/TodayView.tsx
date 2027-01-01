@@ -21,6 +21,7 @@ import type {
   DayCycle,
   MealLog,
   MealSlot,
+  RecurringShiftRule,
   TabKey,
   UserSettings,
   WorkShift,
@@ -36,12 +37,13 @@ import {
   formatTimeWithDayHint,
   toLocalDateKey,
 } from '../utils/rhythm';
-import { calculateMonthlyPayroll, formatKRW } from '../utils/payroll';
+import { calculateMonthlyPayroll, expandShiftsInRange, formatKRW } from '../utils/payroll';
 
 interface TodayViewProps {
   now: Date;
   activeCycle: DayCycle | null;
   shifts: WorkShift[];
+  recurringRules: RecurringShiftRule[];
   workplaces: Workplace[];
   mealLogs: MealLog[];
   settings: UserSettings;
@@ -57,6 +59,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   now,
   activeCycle,
   shifts,
+  recurringRules,
   workplaces,
   mealLogs,
   settings,
@@ -81,14 +84,20 @@ export const TodayView: React.FC<TodayViewProps> = ({
     [activeCycle, settings, now]
   );
 
+  const windowShifts = useMemo(() => {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0);
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 14, 23, 59, 59);
+    return expandShiftsInRange(start, end, shifts, recurringRules, workplaces);
+  }, [now.getFullYear(), now.getMonth(), now.getDate(), shifts, recurringRules, workplaces]);
+
   const mealSchedule = useMemo(
-    () => (activeCycle ? buildMealSchedule(activeCycle, settings, shifts, workplaces) : []),
-    [activeCycle, settings, shifts, workplaces]
+    () => (activeCycle ? buildMealSchedule(activeCycle, settings, windowShifts, workplaces) : []),
+    [activeCycle, settings, windowShifts, workplaces]
   );
 
   const sleepAdvice = useMemo(
-    () => computeNextShiftSleepAdvice(shifts, workplaces, settings, now),
-    [shifts, workplaces, settings, now]
+    () => computeNextShiftSleepAdvice(windowShifts, workplaces, settings, now),
+    [windowShifts, workplaces, settings, now]
   );
 
   const sleepCycleOptions = useMemo(
@@ -107,8 +116,16 @@ export const TodayView: React.FC<TodayViewProps> = ({
   );
 
   const payroll = useMemo(
-    () => calculateMonthlyPayroll(shifts, workplaces, now.getFullYear(), now.getMonth() + 1, now),
-    [shifts, workplaces, now]
+    () =>
+      calculateMonthlyPayroll(
+        shifts,
+        workplaces,
+        now.getFullYear(),
+        now.getMonth() + 1,
+        now,
+        recurringRules
+      ),
+    [shifts, workplaces, now, recurringRules]
   );
 
   const isSleeping = Boolean(activeCycle?.sleepStartAt && !activeCycle?.wokeNextAt);
@@ -149,9 +166,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
       autoStartDay: true,
       sound: 'chime',
       snoozeMinutes: 5,
+      missionType: 'electrical_quiz',
+      missionCount: 1,
       linkedShiftId,
     });
-    showToast(`${timeStr} 기상 알람이 등록되었습니다.`);
+    showToast(`${timeStr} 전기기사 실기 기상 알람이 등록되었습니다.`);
   };
 
   return (

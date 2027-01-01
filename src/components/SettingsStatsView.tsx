@@ -8,18 +8,21 @@ import {
   KeyRound,
   Moon,
   RotateCcw,
+  ShieldCheck,
   Sliders,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { DayCycle, MealLog, UserSettings } from '../types';
+import type { DayCycle, MealLog, NutritionGoal, UserSettings } from '../types';
 import {
-  calculateRecommendedCalories,
+  computeNutritionRecommendation,
   formatTime,
   getActualSleepHours,
 } from '../utils/rhythm';
 import { searchMfdsFoods } from '../utils/foodApi';
+import { analyzeNutritionFromProductName } from '../utils/aiNutrition';
 
 interface SettingsStatsViewProps {
   dayCycles: DayCycle[];
@@ -43,9 +46,15 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
   onResetSample,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [apiKeyDraft, setApiKeyDraft] = useState(settings.mfdsApiKey);
-  const [apiTestStatus, setApiTestStatus] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [testingApi, setTestingApi] = useState(false);
+
+  const [mfdsDraft, setMfdsDraft] = useState(settings.mfdsApiKey);
+  const [mfdsStatus, setMfdsStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testingMfds, setTestingMfds] = useState(false);
+
+  const [geminiDraft, setGeminiDraft] = useState(settings.geminiApiKey);
+  const [geminiStatus, setGeminiStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testingGemini, setTestingGemini] = useState(false);
+
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const showNotice = (msg: string) => {
@@ -76,32 +85,56 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
     return Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10;
   }, [recentCycles]);
 
-  const recommendedBmrKcal = useMemo(
-    () => calculateRecommendedCalories(settings.profile),
+  const nutritionRec = useMemo(
+    () => computeNutritionRecommendation(settings.profile),
     [settings.profile]
   );
 
-  const handleSaveAndTestApiKey = async () => {
-    onUpdateSettings({ mfdsApiKey: apiKeyDraft.trim() });
-    if (!apiKeyDraft.trim()) {
-      setApiTestStatus({ ok: true, msg: '식약처 API 키가 비워졌습니다. (OpenFoodFacts + 내장 DB 사용)' });
+  const handleSaveAndTestMfds = async () => {
+    onUpdateSettings({ mfdsApiKey: mfdsDraft.trim() });
+    if (!mfdsDraft.trim()) {
+      setMfdsStatus({ ok: true, msg: '식약처 키가 비워졌습니다. (OpenFoodFacts + 내장 DB 사용)' });
       return;
     }
-    setTestingApi(true);
-    setApiTestStatus(null);
+    setTestingMfds(true);
+    setMfdsStatus(null);
     try {
-      const items = await searchMfdsFoods('김치찌개', apiKeyDraft.trim());
-      setApiTestStatus({
+      const items = await searchMfdsFoods('김치찌개', mfdsDraft.trim());
+      setMfdsStatus({
         ok: true,
-        msg: `연동 성공! "김치찌개" 기준 ${items.length}개 식약처 영양 데이터를 불러왔습니다.`,
+        msg: `식약처 연동 성공! "김치찌개" ${items.length}개 데이터 조회 완료.`,
       });
     } catch (err) {
-      setApiTestStatus({
+      setMfdsStatus({
         ok: false,
-        msg: `키는 저장되었으나 테스트 호출 실패: ${err instanceof Error ? err.message : '오류'} (키 승인 대기 중이거나 CORS 제한일 수 있습니다)`,
+        msg: `키는 저장됨 · 테스트 실패: ${err instanceof Error ? err.message : '오류'}`,
       });
     } finally {
-      setTestingApi(false);
+      setTestingMfds(false);
+    }
+  };
+
+  const handleSaveAndTestGemini = async () => {
+    onUpdateSettings({ geminiApiKey: geminiDraft.trim() });
+    if (!geminiDraft.trim()) {
+      setGeminiStatus({ ok: true, msg: 'Gemini 키가 비워졌습니다.' });
+      return;
+    }
+    setTestingGemini(true);
+    setGeminiStatus(null);
+    try {
+      const res = await analyzeNutritionFromProductName('바나나맛우유', geminiDraft.trim());
+      setGeminiStatus({
+        ok: true,
+        msg: `Gemini AI 연동 성공! (${res.food.name}: ${res.food.calories} kcal)`,
+      });
+    } catch (err) {
+      setGeminiStatus({
+        ok: false,
+        msg: `키는 저장됨 · 테스트 실패: ${err instanceof Error ? err.message : '오류'}`,
+      });
+    } finally {
+      setTestingGemini(false);
     }
   };
 
@@ -122,7 +155,7 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       const ok = onImportJson(String(reader.result ?? ''));
-      showNotice(ok ? '백업 데이터를 성공적으로 복원했습니다!' : '올바른 ShiftDay 백업 파일이 아닙니다.');
+      showNotice(ok ? '백업 데이터를 복원했습니다!' : '올바른 백업 파일이 아닙니다.');
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -179,9 +212,191 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
             })}
           </div>
         )}
-        <p className="mt-2 text-[10px] text-slate-400 text-center">
-          노란색 시각은 각 하루의 기상 시각(T₀) 변화 추이입니다.
-        </p>
+      </section>
+
+      {/* Free API Keys Section (Dual-backed up on Android native!) */}
+      <section className="rounded-2xl border border-sky-500/30 bg-slate-900/80 p-4 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+            <KeyRound className="h-4 w-4 text-sky-400" /> 무료 API 키 연동
+          </h3>
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+            <ShieldCheck className="h-3 w-3" /> 업데이트 시 키 보존
+          </span>
+        </div>
+
+        {/* 1. Gemini API Key for Photo/Product AI */}
+        <div className="space-y-2 rounded-xl bg-slate-950/60 border border-slate-800 p-3">
+          <p className="text-xs font-bold text-purple-300 flex items-center gap-1">
+            <Sparkles className="h-3.5 w-3.5" /> 1. Google Gemini API 키 (사진 · 제품명 영양성분 분석)
+          </p>
+          <p className="text-[11px] text-slate-400">
+            Google AI Studio (<span className="text-purple-300">aistudio.google.com/apikey</span>)에서 무료 발급
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
+              placeholder="AIza... 무료 키 붙여넣기"
+              className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-purple-500"
+            />
+            <button
+              onClick={handleSaveAndTestGemini}
+              disabled={testingGemini}
+              className="shrink-0 rounded-xl bg-purple-600 px-3 py-2 text-xs font-bold text-white hover:bg-purple-500 disabled:opacity-50"
+            >
+              {testingGemini ? '확인중' : '저장/테스트'}
+            </button>
+          </div>
+          {geminiStatus && (
+            <div
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                geminiStatus.ok ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              <span>{geminiStatus.msg}</span>
+            </div>
+          )}
+        </div>
+
+        {/* 2. MFDS Public Data API Key */}
+        <div className="space-y-2 rounded-xl bg-slate-950/60 border border-slate-800 p-3">
+          <p className="text-xs font-bold text-sky-300">
+            2. 식약처 식품영양성분 DB 키 (공공데이터포털 무료)
+          </p>
+          <p className="text-[11px] text-slate-400">
+            <span className="text-sky-300">data.go.kr</span> → "식품영양성분DB정보" 활용신청 → Decoding 키 입력
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={mfdsDraft}
+              onChange={(e) => setMfdsDraft(e.target.value)}
+              placeholder="공공데이터포털 Service Key"
+              className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
+            />
+            <button
+              onClick={handleSaveAndTestMfds}
+              disabled={testingMfds}
+              className="shrink-0 rounded-xl bg-sky-600 px-3 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {testingMfds ? '확인중' : '저장/테스트'}
+            </button>
+          </div>
+          {mfdsStatus && (
+            <div
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                mfdsStatus.ok ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              <span>{mfdsStatus.msg}</span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Personalized Nutrition & Body Profile */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
+        <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+          <Calculator className="h-4 w-4 text-emerald-400" /> 내 신체정보 & 맞춤 영양성분 추천
+        </h3>
+
+        <div className="grid grid-cols-4 gap-2 text-xs">
+          <div>
+            <label className="text-[10px] text-slate-400">성별</label>
+            <select
+              value={settings.profile.gender}
+              onChange={(e) =>
+                onUpdateSettings({
+                  profile: { ...settings.profile, gender: e.target.value as 'male' | 'female' },
+                })
+              }
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+            >
+              <option value="male">남성</option>
+              <option value="female">여성</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-slate-400">나이</label>
+            <input
+              type="number"
+              value={settings.profile.age}
+              onChange={(e) =>
+                onUpdateSettings({ profile: { ...settings.profile, age: Number(e.target.value) || 24 } })
+              }
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] text-slate-400">키(cm)</label>
+            <input
+              type="number"
+              value={settings.profile.heightCm}
+              onChange={(e) =>
+                onUpdateSettings({ profile: { ...settings.profile, heightCm: Number(e.target.value) || 175 } })
+              }
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] text-slate-400">체중(kg)</label>
+            <input
+              type="number"
+              value={settings.profile.weightKg}
+              onChange={(e) =>
+                onUpdateSettings({ profile: { ...settings.profile, weightKg: Number(e.target.value) || 70 } })
+              }
+              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              { key: 'lose', label: '체지방 감량' },
+              { key: 'maintain', label: '체중 유지' },
+              { key: 'gain', label: '근육 증량' },
+            ] as Array<{ key: NutritionGoal; label: string }>
+          ).map((g) => (
+            <button
+              key={g.key}
+              onClick={() => onUpdateSettings({ profile: { ...settings.profile, goal: g.key } })}
+              className={`rounded-xl border py-2 text-xs font-bold ${
+                settings.profile.goal === g.key
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-800 bg-slate-950 text-slate-400'
+              }`}
+            >
+              {g.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="rounded-xl bg-slate-950/70 p-3 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300 flex items-center gap-1.5">
+              <Activity className="h-3.5 w-3.5 text-emerald-400" />
+              추천 목표: <strong className="text-emerald-300">{nutritionRec.targetCalories} kcal</strong>
+            </span>
+            <button
+              onClick={() => {
+                onUpdateSettings({ dailyCalorieGoal: nutritionRec.targetCalories });
+                showNotice(`맞춤 목표 ${nutritionRec.targetCalories} kcal가 적용되었습니다.`);
+              }}
+              className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
+            >
+              목표 적용
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            탄수화물 {nutritionRec.carbsG}g · 단백질 {nutritionRec.proteinG}g · 지방 {nutritionRec.fatG}g · 당류 ≤{nutritionRec.sugarLimitG}g
+          </p>
+        </div>
       </section>
 
       {/* Rhythm & Meal Offset Settings */}
@@ -211,7 +426,6 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
               type="number"
               min={2}
               max={10}
-              step={1}
               value={settings.caffeineCutoffBeforeSleepHours}
               onChange={(e) =>
                 onUpdateSettings({
@@ -228,8 +442,6 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
             <label className="text-[11px] text-slate-400">아침 (기상 +h)</label>
             <input
               type="number"
-              min={0}
-              max={6}
               step={0.5}
               value={settings.mealOffsets.breakfast}
               onChange={(e) =>
@@ -244,8 +456,6 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
             <label className="text-[11px] text-slate-400">점심 (기상 +h)</label>
             <input
               type="number"
-              min={2}
-              max={10}
               step={0.5}
               value={settings.mealOffsets.lunch}
               onChange={(e) =>
@@ -260,8 +470,6 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
             <label className="text-[11px] text-slate-400">저녁 (기상 +h)</label>
             <input
               type="number"
-              min={5}
-              max={15}
               step={0.5}
               value={settings.mealOffsets.dinner}
               onChange={(e) =>
@@ -275,137 +483,6 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
         </div>
       </section>
 
-      {/* Calorie Goal & BMR/TDEE Calculator */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-            <Calculator className="h-4 w-4 text-emerald-400" /> 일일 목표 칼로리 & BMR 계산기
-          </h3>
-        </div>
-
-        <div>
-          <label className="text-[11px] text-slate-400">하루 목표 칼로리 (kcal)</label>
-          <input
-            type="number"
-            min={1000}
-            max={5000}
-            step={50}
-            value={settings.dailyCalorieGoal}
-            onChange={(e) =>
-              onUpdateSettings({ dailyCalorieGoal: Math.max(1000, Number(e.target.value) || 2000) })
-            }
-            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-emerald-300"
-          />
-        </div>
-
-        <div className="grid grid-cols-4 gap-2 text-xs">
-          <div>
-            <label className="text-[10px] text-slate-400">성별</label>
-            <select
-              value={settings.profile.gender}
-              onChange={(e) =>
-                onUpdateSettings({
-                  profile: { ...settings.profile, gender: e.target.value as 'male' | 'female' },
-                })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            >
-              <option value="male">남성</option>
-              <option value="female">여성</option>
-            </select>
-          </div>
-          <div>
-            <label className="text-[10px] text-slate-400">나이</label>
-            <input
-              type="number"
-              value={settings.profile.age}
-              onChange={(e) =>
-                onUpdateSettings({ profile: { ...settings.profile, age: Number(e.target.value) || 25 } })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            />
-          </div>
-          <div>
-            <label className="text-[10px] text-slate-400">키(cm)</label>
-            <input
-              type="number"
-              value={settings.profile.heightCm}
-              onChange={(e) =>
-                onUpdateSettings({ profile: { ...settings.profile, heightCm: Number(e.target.value) || 170 } })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            />
-          </div>
-          <div>
-            <label className="text-[10px] text-slate-400">체중(kg)</label>
-            <input
-              type="number"
-              value={settings.profile.weightKg}
-              onChange={(e) =>
-                onUpdateSettings({ profile: { ...settings.profile, weightKg: Number(e.target.value) || 65 } })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/70 p-2.5 border border-slate-800">
-          <div className="text-[11px] text-slate-300 flex items-center gap-1.5">
-            <Activity className="h-3.5 w-3.5 text-emerald-400" />
-            추천 유지 칼로리: <strong className="text-emerald-300">{recommendedBmrKcal} kcal</strong>
-          </div>
-          <button
-            onClick={() => {
-              onUpdateSettings({ dailyCalorieGoal: recommendedBmrKcal });
-              showNotice(`목표 칼로리가 ${recommendedBmrKcal} kcal로 적용되었습니다.`);
-            }}
-            className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
-          >
-            목표에 적용
-          </button>
-        </div>
-      </section>
-
-      {/* Free MFDS Calorie API Key Setup */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
-        <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-          <KeyRound className="h-4 w-4 text-sky-400" /> 무료 식약처 식품영양성분 API 연동 (선택)
-        </h3>
-        <p className="text-[11px] text-slate-400 leading-relaxed">
-          기본적으로 <strong className="text-emerald-300">Open Food Facts 무료 API</strong> + 한국 음식 내장 DB가 키 없이 바로 작동합니다. 공공데이터포털(<span className="text-sky-300">data.go.kr</span>)에서 <em>"식품의약품안전처_식품영양성분DB정보"</em> 무료 인증키를 발급받아 입력하면 수만 개 한국 외식·가공식품까지 함께 검색됩니다.
-        </p>
-
-        <div className="flex gap-2">
-          <input
-            type="password"
-            value={apiKeyDraft}
-            onChange={(e) => setApiKeyDraft(e.target.value)}
-            placeholder="공공데이터포털 Service Key 입력"
-            className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
-          />
-          <button
-            onClick={handleSaveAndTestApiKey}
-            disabled={testingApi}
-            className="shrink-0 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            {testingApi ? '테스트 중...' : '저장/테스트'}
-          </button>
-        </div>
-
-        {apiTestStatus && (
-          <div
-            className={`rounded-xl px-3 py-2 text-[11px] flex items-center gap-1.5 ${
-              apiTestStatus.ok
-                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-            }`}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            <span>{apiTestStatus.msg}</span>
-          </div>
-        )}
-      </section>
-
       {/* Theme & Data Backup / Reset */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -413,15 +490,15 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
           <div className="flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-xs">
             <button
               onClick={() => onUpdateSettings({ theme: 'dark' })}
-              className={`flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold ${
                 settings.theme === 'dark' ? 'bg-indigo-600 text-white' : 'text-slate-400'
               }`}
             >
-              <Moon className="h-3.5 w-3.5" /> 다크 (야간 추천)
+              <Moon className="h-3.5 w-3.5" /> 다크
             </button>
             <button
               onClick={() => onUpdateSettings({ theme: 'light' })}
-              className={`flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold ${
                 settings.theme === 'light' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
               }`}
             >
@@ -455,23 +532,23 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
         <div className="grid grid-cols-2 gap-2 border-t border-slate-800 pt-3">
           <button
             onClick={() => {
-              if (window.confirm('모든 기록을 비우고 처음부터 깨끗하게 시작할까요?')) {
+              if (window.confirm('API 키는 유지하고 모든 기록만 비워 새로 시작할까요?')) {
                 onResetEmpty();
-                showNotice('모든 데이터가 비워졌습니다.');
+                showNotice('기록이 초기화되었습니다. (API 키는 보존됨)');
               }
             }}
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20"
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 py-2 text-xs font-semibold text-rose-300"
           >
             <Trash2 className="h-3.5 w-3.5" /> 내 데이터로 새로 시작
           </button>
           <button
             onClick={() => {
-              if (window.confirm('데모 샘플 데이터를 다시 불러올까요?')) {
+              if (window.confirm('API 키는 유지하고 샘플 데이터를 복원할까요?')) {
                 onResetSample();
                 showNotice('샘플 데이터가 복원되었습니다.');
               }
             }}
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 py-2 text-xs font-semibold text-slate-300"
           >
             <RotateCcw className="h-3.5 w-3.5" /> 샘플 데이터 복원
           </button>

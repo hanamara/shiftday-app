@@ -32,9 +32,38 @@ export interface FoodItem {
   carbs: number;
   protein: number;
   fat: number;
+  sugar?: number;
   sodium?: number;
-  source: 'builtin' | 'openfoodfacts' | 'mfds' | 'custom';
+  source: 'builtin' | 'openfoodfacts' | 'mfds' | 'custom' | 'ai' | 'recipe';
   barcode?: string;
+}
+
+export interface RecipeIngredient {
+  id: string;
+  foodName: string;
+  servingLabel: string;
+  servings: number;
+  calories: number;
+  carbs: number;
+  protein: number;
+  fat: number;
+  sugar?: number;
+  sodium?: number;
+}
+
+export interface Recipe {
+  id: string;
+  name: string;
+  servingsCount: number; // 이 레시피가 몇 인분인지 (기본 1)
+  ingredients: RecipeIngredient[];
+  totalCalories: number;
+  totalCarbs: number;
+  totalProtein: number;
+  totalFat: number;
+  totalSugar?: number;
+  totalSodium?: number;
+  memo?: string;
+  createdAt: string;
 }
 
 export interface MealLog {
@@ -50,24 +79,50 @@ export interface MealLog {
   carbs: number;
   protein: number;
   fat: number;
+  sugar?: number;
+  sodium?: number;
   source: FoodItem['source'];
 }
 
 export type TaxType = 'none' | 'freelancer_3_3' | 'insurance_4';
+export type EmployeeScale = 'over5' | 'under5';
+
+export interface InsuranceOptions {
+  includeNationalPension: boolean; // 국민연금 5.0% (2027)
+  includeHealth: boolean; // 건강보험 3.595% + 장기요양(건보료의 13.90%)
+  includeEmployment: boolean; // 고용보험 1.0% (2027)
+  includeIncomeTax: boolean; // 근로소득세 + 지방소득세 (간이세액 근사)
+}
 
 export interface Workplace {
   id: string;
   name: string;
   color: string;
   hourlyWage: number;
+  employeeScale: EmployeeScale; // 5인 이상(야간/연장 가산) vs 5인 미만
   hasNightAllowance: boolean; // 22:00~06:00 +0.5x
-  hasWeeklyHolidayPay: boolean; // 주 15시간 이상 개근 시 주휴수당
-  hasOvertimeAllowance: boolean; // 일 8시간 초과 +0.5x
+  hasWeeklyHolidayPay: boolean; // 주 15시간 이상 개근 시 법정 필수 주휴수당
+  hasOvertimeAllowance: boolean; // 일 8시간 초과 +0.5x (5인 이상)
   taxType: TaxType;
-  customTaxRate?: number; // default 9.4% for insurance_4
+  insuranceOptions?: InsuranceOptions;
+  customTaxRate?: number; // legacy fallback
   payDay: number; // 1~31
   prepMinutes: number; // 출근 준비 + 이동 시간
   defaultBreakMinutes: number;
+  endedAt?: string; // "YYYY-MM-DD" 퇴사/해고일 (비어 있으면 재직 중)
+}
+
+export interface RecurringShiftRule {
+  id: string;
+  workplaceId: string;
+  label?: string; // 예: "평일 야간 고정", "주말 미들"
+  weekdays: number[]; // 0=일..6=토
+  startTime: string; // "HH:mm"
+  endTime: string; // "HH:mm" (endTime <= startTime이면 익일 야간)
+  breakMinutes: number;
+  effectiveFrom: string; // "YYYY-MM-DD"
+  effectiveUntil?: string; // "YYYY-MM-DD" (비어 있으면 해고/퇴사 전까지 매달 적용)
+  active: boolean;
 }
 
 export type ShiftStatus = 'scheduled' | 'completed' | 'absent';
@@ -80,9 +135,14 @@ export interface WorkShift {
   breakMinutes: number;
   status: ShiftStatus;
   memo?: string;
+  ruleId?: string; // 규칙적 근무에서 생성/오버라이드된 경우 연결
+  ruleDateKey?: string; // "YYYY-MM-DD" 오버라이드 기준일
+  isOverrideDeleted?: boolean; // 규칙적 근무 중 특정일 휴무 처리
+  isGenerated?: boolean; // 런타임 전개 여부 (저장되지 않는 가상 근무 표시)
 }
 
 export type AlarmSound = 'chime' | 'bell' | 'pulse';
+export type AlarmMissionType = 'none' | 'electrical_quiz' | 'math';
 
 export interface Alarm {
   id: string;
@@ -94,9 +154,13 @@ export interface Alarm {
   autoStartDay: boolean;
   sound: AlarmSound;
   snoozeMinutes: number;
+  missionType: AlarmMissionType;
+  missionCount: number; // 맞출 문제 수 (1~3)
   linkedShiftId?: string;
   lastTriggeredKey?: string;
 }
+
+export type NutritionGoal = 'lose' | 'maintain' | 'gain';
 
 export interface UserProfile {
   gender: 'male' | 'female';
@@ -104,6 +168,7 @@ export interface UserProfile {
   heightCm: number;
   weightKg: number;
   activityFactor: number; // 1.2 ~ 1.725
+  goal: NutritionGoal;
 }
 
 export interface UserSettings {
@@ -121,19 +186,29 @@ export interface UserSettings {
     fat: number;
   };
   mfdsApiKey: string;
+  geminiApiKey: string;
   theme: 'dark' | 'light';
   profile: UserProfile;
+}
+
+export interface QuizProgress {
+  missedCounts: Record<string, number>; // 문제 ID -> 틀림/모름 횟수 (Anki 가중치)
+  solvedTotal: number;
+  correctStreak: number;
 }
 
 export interface AppState {
   dayCycles: DayCycle[];
   activeCycleId: string | null;
   workplaces: Workplace[];
+  recurringRules: RecurringShiftRule[];
   shifts: WorkShift[];
   mealLogs: MealLog[];
   favoriteFoods: FoodItem[];
   customFoods: FoodItem[];
+  recipes: Recipe[];
   alarms: Alarm[];
+  quizProgress: QuizProgress;
   settings: UserSettings;
 }
 

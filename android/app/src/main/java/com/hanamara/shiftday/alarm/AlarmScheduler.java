@@ -20,6 +20,7 @@ public class AlarmScheduler {
     public static final String KEY_SCHEDULED_CODES = "scheduled_request_codes";
     public static final String KEY_PENDING_WAKE_MS = "pending_wake_up_ms";
     public static final String KEY_PENDING_WAKE_ALARM_ID = "pending_wake_alarm_id";
+    public static final String KEY_BACKUP_KEYS_JSON = "backup_api_keys_json";
 
     public static final String EXTRA_ALARM_ID = "extra_alarm_id";
     public static final String EXTRA_ALARM_LABEL = "extra_alarm_label";
@@ -28,6 +29,8 @@ public class AlarmScheduler {
     public static final String EXTRA_AUTO_START_DAY = "extra_auto_start_day";
     public static final String EXTRA_FORCE_VOLUME = "extra_force_volume";
     public static final String EXTRA_IS_REPEATING = "extra_is_repeating";
+    public static final String EXTRA_MISSION_TYPE = "extra_mission_type";
+    public static final String EXTRA_MISSION_COUNT = "extra_mission_count";
 
     public static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -91,6 +94,8 @@ public class AlarmScheduler {
                 String targetDate = obj.optString("targetDate", "");
                 int snoozeMinutes = obj.optInt("snoozeMinutes", 5);
                 boolean autoStartDay = obj.optBoolean("autoStartDay", true);
+                String missionType = obj.optString("missionType", "none");
+                int missionCount = Math.max(1, Math.min(5, obj.optInt("missionCount", 1)));
                 JSONArray repeatArr = obj.optJSONArray("repeatDays");
 
                 long triggerMs = computeNextTriggerMillis(time, targetDate, repeatArr, nowMs);
@@ -109,7 +114,9 @@ public class AlarmScheduler {
                     snoozeMinutes,
                     autoStartDay,
                     true,
-                    isRepeating
+                    isRepeating,
+                    missionType,
+                    missionCount
                 );
                 newCodes.add(String.valueOf(requestCode));
                 count++;
@@ -130,7 +137,9 @@ public class AlarmScheduler {
         int snoozeMinutes,
         boolean autoStartDay,
         boolean forceVolume,
-        boolean isRepeating
+        boolean isRepeating,
+        String missionType,
+        int missionCount
     ) {
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
@@ -143,6 +152,8 @@ public class AlarmScheduler {
         receiverIntent.putExtra(EXTRA_AUTO_START_DAY, autoStartDay);
         receiverIntent.putExtra(EXTRA_FORCE_VOLUME, forceVolume);
         receiverIntent.putExtra(EXTRA_IS_REPEATING, isRepeating);
+        receiverIntent.putExtra(EXTRA_MISSION_TYPE, missionType != null ? missionType : "none");
+        receiverIntent.putExtra(EXTRA_MISSION_COUNT, Math.max(1, missionCount));
 
         PendingIntent operation = PendingIntent.getBroadcast(
             context,

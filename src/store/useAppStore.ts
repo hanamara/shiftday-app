@@ -5,12 +5,16 @@ import type {
   DayCycle,
   FoodItem,
   MealLog,
+  Recipe,
+  RecurringShiftRule,
   ShiftStatus,
   UserSettings,
   WorkShift,
   Workplace,
 } from '../types';
-import { addHours, addMinutes } from '../utils/rhythm';
+import { addHours, addMinutes, toLocalDateKey } from '../utils/rhythm';
+import { DEFAULT_INSURANCE_OPTIONS } from '../utils/payroll';
+import { loadNativeApiKeysBackup, saveNativeApiKeysBackup } from '../utils/nativeAlarm';
 
 const STORAGE_KEY = 'shiftday_app_state_v1';
 
@@ -33,6 +37,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     fat: 25,
   },
   mfdsApiKey: '',
+  geminiApiKey: '',
   theme: 'dark',
   profile: {
     gender: 'male',
@@ -40,6 +45,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     heightCm: 175,
     weightKg: 70,
     activityFactor: 1.375,
+    goal: 'maintain',
   },
 };
 
@@ -47,7 +53,6 @@ export function createSampleState(now: Date = new Date()): AppState {
   const activeWake = addHours(now, -4.5);
   const activeCycleId = 'cycle-active';
 
-  // Past 3 cycles demonstrating shifting sleep/wake hours
   const cycle3Wake = addHours(now, -29);
   const cycle3Sleep = addHours(cycle3Wake, 16.5);
   const cycle2Wake = addHours(now, -52);
@@ -89,10 +94,12 @@ export function createSampleState(now: Date = new Date()): AppState {
     name: '야간 편의점',
     color: '#6366f1',
     hourlyWage: 10320,
+    employeeScale: 'over5',
     hasNightAllowance: true,
     hasWeeklyHolidayPay: true,
     hasOvertimeAllowance: false,
-    taxType: 'none',
+    taxType: 'insurance_4',
+    insuranceOptions: { ...DEFAULT_INSURANCE_OPTIONS },
     payDay: 10,
     prepMinutes: 50,
     defaultBreakMinutes: 60,
@@ -100,11 +107,12 @@ export function createSampleState(now: Date = new Date()): AppState {
 
   const wpCafe: Workplace = {
     id: 'wp-cafe-2',
-    name: '주말 카페',
+    name: '주말 카페 (5인 미만)',
     color: '#f59e0b',
     hourlyWage: 10500,
+    employeeScale: 'under5',
     hasNightAllowance: false,
-    hasWeeklyHolidayPay: false,
+    hasWeeklyHolidayPay: true,
     hasOvertimeAllowance: false,
     taxType: 'freelancer_3_3',
     payDay: 15,
@@ -112,40 +120,31 @@ export function createSampleState(now: Date = new Date()): AppState {
     defaultBreakMinutes: 30,
   };
 
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const day = now.getDate();
+  const monthFirstKey = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
 
-  const makeShift = (
-    id: string,
-    workplaceId: string,
-    dayOffset: number,
-    startH: number,
-    startM: number,
-    durationHours: number,
-    breakMinutes: number,
-    status: ShiftStatus,
-    memo?: string
-  ): WorkShift => {
-    const start = new Date(year, month, day + dayOffset, startH, startM, 0, 0);
-    const end = addHours(start, durationHours);
-    return {
-      id,
-      workplaceId,
-      startAt: start.toISOString(),
-      endAt: end.toISOString(),
-      breakMinutes,
-      status,
-      memo,
-    };
-  };
-
-  // Keep shifts inside current month cleanly
-  const shifts: WorkShift[] = [
-    makeShift('sh-1', wpNight.id, day > 2 ? -2 : 0, 22, 0, 8, 60, day > 2 ? 'completed' : 'scheduled', '야간 오픈·물류 정리'),
-    makeShift('sh-2', wpNight.id, 1, 22, 0, 8, 60, 'scheduled', '야간 교대'),
-    makeShift('sh-3', wpNight.id, 3, 22, 0, 8, 60, 'scheduled'),
-    makeShift('sh-4', wpCafe.id, 5, 13, 0, 6, 30, 'scheduled', '주말 미들'),
+  const recurringRules: RecurringShiftRule[] = [
+    {
+      id: 'rule-night-1',
+      workplaceId: wpNight.id,
+      label: '월·수·금 야간 고정',
+      weekdays: [1, 3, 5],
+      startTime: '22:00',
+      endTime: '06:00',
+      breakMinutes: 60,
+      effectiveFrom: monthFirstKey,
+      active: true,
+    },
+    {
+      id: 'rule-cafe-1',
+      workplaceId: wpCafe.id,
+      label: '일요일 오후 고정',
+      weekdays: [0],
+      startTime: '13:00',
+      endTime: '19:00',
+      breakMinutes: 30,
+      effectiveFrom: monthFirstKey,
+      active: true,
+    },
   ];
 
   const mealLogs: MealLog[] = [
@@ -181,22 +180,41 @@ export function createSampleState(now: Date = new Date()): AppState {
     },
   ];
 
-  const nextShiftStart = new Date(shifts[1].startAt);
-  const recWake = addMinutes(nextShiftStart, -wpNight.prepMinutes);
+  const sampleRecipes: Recipe[] = [
+    {
+      id: 'recipe-sample-1',
+      name: '자취 고단백 닭가슴살 계란볶음밥',
+      servingsCount: 1,
+      ingredients: [
+        { id: 'ing-1', foodName: '즉석밥 햇반 (210g)', servingLabel: '210g', servings: 1, calories: 315, carbs: 69, protein: 5.5, fat: 1 },
+        { id: 'ing-2', foodName: '편의점 훈제 닭가슴살', servingLabel: '100g', servings: 1, calories: 125, carbs: 2, protein: 24, fat: 2 },
+        { id: 'ing-3', foodName: '계란후라이', servingLabel: '60g (1개)', servings: 2, calories: 210, carbs: 2, protein: 14, fat: 16 },
+      ],
+      totalCalories: 650,
+      totalCarbs: 73,
+      totalProtein: 43.5,
+      totalFat: 19,
+      memo: '간장 1스푼 + 참기름 약간 추가',
+      createdAt: now.toISOString(),
+    },
+  ];
+
+  const recWake = addMinutes(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 22, 0), -50);
   const recHH = String(recWake.getHours()).padStart(2, '0');
   const recMM = String(recWake.getMinutes()).padStart(2, '0');
 
   const alarms: Alarm[] = [
     {
       id: 'alarm-sample-1',
-      label: '야간 편의점 출근 기상',
+      label: '야간 편의점 출근 기상 (전기기사 실기)',
       time: `${recHH}:${recMM}`,
-      repeatDays: [],
+      repeatDays: [1, 3, 5],
       enabled: false,
       autoStartDay: true,
       sound: 'chime',
       snoozeMinutes: 5,
-      linkedShiftId: shifts[1].id,
+      missionType: 'electrical_quiz',
+      missionCount: 1,
     },
   ];
 
@@ -204,11 +222,14 @@ export function createSampleState(now: Date = new Date()): AppState {
     dayCycles,
     activeCycleId,
     workplaces: [wpNight, wpCafe],
-    shifts,
+    recurringRules,
+    shifts: [],
     mealLogs,
     favoriteFoods: [],
     customFoods: [],
+    recipes: sampleRecipes,
     alarms,
+    quizProgress: { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: DEFAULT_SETTINGS,
   };
 }
@@ -218,12 +239,54 @@ export function createEmptyState(): AppState {
     dayCycles: [],
     activeCycleId: null,
     workplaces: [],
+    recurringRules: [],
     shifts: [],
     mealLogs: [],
     favoriteFoods: [],
     customFoods: [],
+    recipes: [],
     alarms: [],
+    quizProgress: { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: DEFAULT_SETTINGS,
+  };
+}
+
+function migrateWorkplace(w: Partial<Workplace>): Workplace {
+  const employeeScale = w.employeeScale ?? (w.hasNightAllowance ? 'over5' : 'under5');
+  return {
+    id: w.id ?? generateId('wp'),
+    name: w.name ?? '알바처',
+    color: w.color ?? '#6366f1',
+    hourlyWage: w.hourlyWage ?? 10320,
+    employeeScale,
+    hasNightAllowance: w.hasNightAllowance ?? employeeScale === 'over5',
+    hasWeeklyHolidayPay: w.hasWeeklyHolidayPay ?? true,
+    hasOvertimeAllowance: w.hasOvertimeAllowance ?? false,
+    taxType: w.taxType ?? 'none',
+    insuranceOptions: { ...DEFAULT_INSURANCE_OPTIONS, ...(w.insuranceOptions ?? {}) },
+    customTaxRate: w.customTaxRate,
+    payDay: w.payDay ?? 10,
+    prepMinutes: w.prepMinutes ?? 50,
+    defaultBreakMinutes: w.defaultBreakMinutes ?? 30,
+    endedAt: w.endedAt,
+  };
+}
+
+function migrateAlarm(a: Partial<Alarm>): Alarm {
+  return {
+    id: a.id ?? generateId('alarm'),
+    label: a.label ?? '기상 알람',
+    time: a.time ?? '08:00',
+    repeatDays: Array.isArray(a.repeatDays) ? a.repeatDays : [],
+    targetDate: a.targetDate,
+    enabled: Boolean(a.enabled),
+    autoStartDay: a.autoStartDay ?? true,
+    sound: a.sound ?? 'chime',
+    snoozeMinutes: a.snoozeMinutes ?? 5,
+    missionType: a.missionType ?? 'none',
+    missionCount: a.missionCount ?? 1,
+    linkedShiftId: a.linkedShiftId,
+    lastTriggeredKey: a.lastTriggeredKey,
   };
 }
 
@@ -235,12 +298,15 @@ function loadState(): AppState {
     return {
       dayCycles: Array.isArray(parsed.dayCycles) ? parsed.dayCycles : [],
       activeCycleId: parsed.activeCycleId ?? null,
-      workplaces: Array.isArray(parsed.workplaces) ? parsed.workplaces : [],
+      workplaces: Array.isArray(parsed.workplaces) ? parsed.workplaces.map(migrateWorkplace) : [],
+      recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
       shifts: Array.isArray(parsed.shifts) ? parsed.shifts : [],
       mealLogs: Array.isArray(parsed.mealLogs) ? parsed.mealLogs : [],
       favoriteFoods: Array.isArray(parsed.favoriteFoods) ? parsed.favoriteFoods : [],
       customFoods: Array.isArray(parsed.customFoods) ? parsed.customFoods : [],
-      alarms: Array.isArray(parsed.alarms) ? parsed.alarms : [],
+      recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
+      alarms: Array.isArray(parsed.alarms) ? parsed.alarms.map(migrateAlarm) : [],
+      quizProgress: parsed.quizProgress ?? { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
       settings: {
         ...DEFAULT_SETTINGS,
         ...(parsed.settings ?? {}),
@@ -266,6 +332,7 @@ function loadState(): AppState {
 export function useAppStore() {
   const [state, setState] = useState<AppState>(() => loadState());
 
+  // Persist to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -273,6 +340,37 @@ export function useAppStore() {
       // ignore quota errors
     }
   }, [state]);
+
+  // Dual-backup API keys into Android native SharedPreferences & auto-restore on launch
+  useEffect(() => {
+    let active = true;
+    void loadNativeApiKeysBackup().then((backup) => {
+      if (!active) return;
+      if ((backup.mfdsApiKey && !state.settings.mfdsApiKey) || (backup.geminiApiKey && !state.settings.geminiApiKey)) {
+        setState((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            mfdsApiKey: prev.settings.mfdsApiKey || backup.mfdsApiKey || '',
+            geminiApiKey: prev.settings.geminiApiKey || backup.geminiApiKey || '',
+          },
+        }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (state.settings.mfdsApiKey || state.settings.geminiApiKey) {
+      void saveNativeApiKeysBackup({
+        mfdsApiKey: state.settings.mfdsApiKey,
+        geminiApiKey: state.settings.geminiApiKey,
+      });
+    }
+  }, [state.settings.mfdsApiKey, state.settings.geminiApiKey]);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -367,11 +465,34 @@ export function useAppStore() {
     setState((prev) => ({
       ...prev,
       workplaces: prev.workplaces.filter((w) => w.id !== id),
+      recurringRules: prev.recurringRules.filter((r) => r.workplaceId !== id),
       shifts: prev.shifts.filter((s) => s.workplaceId !== id),
     }));
   }, []);
 
-  // Shifts
+  // Recurring Shift Rules
+  const addRecurringRule = useCallback((rule: Omit<RecurringShiftRule, 'id'>) => {
+    const created: RecurringShiftRule = { ...rule, id: generateId('rule') };
+    setState((prev) => ({ ...prev, recurringRules: [...prev.recurringRules, created] }));
+    return created;
+  }, []);
+
+  const updateRecurringRule = useCallback((id: string, patch: Partial<RecurringShiftRule>) => {
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    }));
+  }, []);
+
+  const deleteRecurringRule = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.filter((r) => r.id !== id),
+      shifts: prev.shifts.filter((s) => s.ruleId !== id),
+    }));
+  }, []);
+
+  // Shifts (Standalone + Recurring Override)
   const addShift = useCallback((shift: Omit<WorkShift, 'id'>) => {
     const created: WorkShift = { ...shift, id: generateId('sh') };
     setState((prev) => ({ ...prev, shifts: [...prev.shifts, created] }));
@@ -385,14 +506,59 @@ export function useAppStore() {
     }));
   }, []);
 
-  const deleteShift = useCallback((id: string) => {
+  const overrideRecurringShift = useCallback(
+    (generatedShift: WorkShift, patch: { status?: ShiftStatus; isOverrideDeleted?: boolean }) => {
+      if (!generatedShift.ruleId || !generatedShift.ruleDateKey) return;
+      setState((prev) => {
+        const existingIdx = prev.shifts.findIndex(
+          (s) => s.ruleId === generatedShift.ruleId && s.ruleDateKey === generatedShift.ruleDateKey
+        );
+        if (existingIdx >= 0) {
+          const nextShifts = [...prev.shifts];
+          nextShifts[existingIdx] = { ...nextShifts[existingIdx], ...patch };
+          return { ...prev, shifts: nextShifts };
+        }
+        const created: WorkShift = {
+          ...generatedShift,
+          id: generateId('ov'),
+          isGenerated: false,
+          ...patch,
+        };
+        return { ...prev, shifts: [...prev.shifts, created] };
+      });
+    },
+    []
+  );
+
+  const deleteShift = useCallback((shift: WorkShift) => {
+    if (shift.ruleId && shift.ruleDateKey) {
+      // Mark this single occurrence of recurring rule as deleted/skipped
+      setState((prev) => {
+        const existingIdx = prev.shifts.findIndex(
+          (s) => s.ruleId === shift.ruleId && s.ruleDateKey === shift.ruleDateKey
+        );
+        if (existingIdx >= 0) {
+          const next = [...prev.shifts];
+          next[existingIdx] = { ...next[existingIdx], isOverrideDeleted: true };
+          return { ...prev, shifts: next };
+        }
+        return {
+          ...prev,
+          shifts: [
+            ...prev.shifts,
+            { ...shift, id: generateId('ov'), isGenerated: false, isOverrideDeleted: true },
+          ],
+        };
+      });
+      return;
+    }
     setState((prev) => ({
       ...prev,
-      shifts: prev.shifts.filter((s) => s.id !== id),
+      shifts: prev.shifts.filter((s) => s.id !== shift.id),
     }));
   }, []);
 
-  // Meals & Foods
+  // Meals, Foods & Recipes
   const addMealLog = useCallback((log: Omit<MealLog, 'id'>) => {
     const created: MealLog = { ...log, id: generateId('meal') };
     setState((prev) => ({ ...prev, mealLogs: [...prev.mealLogs, created] }));
@@ -417,8 +583,8 @@ export function useAppStore() {
     });
   }, []);
 
-  const addCustomFood = useCallback((food: Omit<FoodItem, 'id' | 'source'>) => {
-    const created: FoodItem = { ...food, id: generateId('custom'), source: 'custom' };
+  const addCustomFood = useCallback((food: Omit<FoodItem, 'id' | 'source'>, source: FoodItem['source'] = 'custom') => {
+    const created: FoodItem = { ...food, id: generateId(source), source };
     setState((prev) => ({
       ...prev,
       customFoods: [created, ...prev.customFoods],
@@ -426,7 +592,34 @@ export function useAppStore() {
     return created;
   }, []);
 
-  // Alarms
+  const deleteCustomFood = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      customFoods: prev.customFoods.filter((f) => f.id !== id),
+    }));
+  }, []);
+
+  const addRecipe = useCallback((recipe: Omit<Recipe, 'id' | 'createdAt'>) => {
+    const created: Recipe = {
+      ...recipe,
+      id: generateId('rcp'),
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      recipes: [created, ...prev.recipes],
+    }));
+    return created;
+  }, []);
+
+  const deleteRecipe = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      recipes: prev.recipes.filter((r) => r.id !== id),
+    }));
+  }, []);
+
+  // Alarms & Quiz Progress
   const addAlarm = useCallback((alarm: Omit<Alarm, 'id'>) => {
     const created: Alarm = { ...alarm, id: generateId('alarm') };
     setState((prev) => ({ ...prev, alarms: [...prev.alarms, created] }));
@@ -445,6 +638,21 @@ export function useAppStore() {
       ...prev,
       alarms: prev.alarms.filter((a) => a.id !== id),
     }));
+  }, []);
+
+  const recordQuizResult = useCallback((questionId: string, correct: boolean) => {
+    setState((prev) => {
+      const cur = prev.quizProgress.missedCounts[questionId] ?? 0;
+      const nextCount = correct ? Math.max(0, cur - 1) : Math.min(10, cur + 1);
+      return {
+        ...prev,
+        quizProgress: {
+          missedCounts: { ...prev.quizProgress.missedCounts, [questionId]: nextCount },
+          solvedTotal: prev.quizProgress.solvedTotal + (correct ? 1 : 0),
+          correctStreak: correct ? prev.quizProgress.correctStreak + 1 : 0,
+        },
+      };
+    });
   }, []);
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
@@ -479,7 +687,13 @@ export function useAppStore() {
       setState({
         ...createEmptyState(),
         ...parsed,
-        settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+        workplaces: (parsed.workplaces ?? []).map(migrateWorkplace),
+        alarms: (parsed.alarms ?? []).map(migrateAlarm),
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...parsed.settings,
+          profile: { ...DEFAULT_SETTINGS.profile, ...(parsed.settings.profile ?? {}) },
+        },
       });
       return true;
     } catch {
@@ -488,11 +702,29 @@ export function useAppStore() {
   }, []);
 
   const resetToEmpty = useCallback(() => {
-    setState(createEmptyState());
+    setState((prev) => ({
+      ...createEmptyState(),
+      // Keep API keys even on reset so user doesn't lose them accidentally!
+      settings: {
+        ...DEFAULT_SETTINGS,
+        mfdsApiKey: prev.settings.mfdsApiKey,
+        geminiApiKey: prev.settings.geminiApiKey,
+      },
+    }));
   }, []);
 
   const resetToSample = useCallback(() => {
-    setState(createSampleState());
+    setState((prev) => {
+      const sample = createSampleState();
+      return {
+        ...sample,
+        settings: {
+          ...sample.settings,
+          mfdsApiKey: prev.settings.mfdsApiKey,
+          geminiApiKey: prev.settings.geminiApiKey,
+        },
+      };
+    });
   }, []);
 
   return {
@@ -505,16 +737,24 @@ export function useAppStore() {
     addWorkplace,
     updateWorkplace,
     deleteWorkplace,
+    addRecurringRule,
+    updateRecurringRule,
+    deleteRecurringRule,
     addShift,
     updateShift,
+    overrideRecurringShift,
     deleteShift,
     addMealLog,
     deleteMealLog,
     toggleFavoriteFood,
     addCustomFood,
+    deleteCustomFood,
+    addRecipe,
+    deleteRecipe,
     addAlarm,
     updateAlarm,
     deleteAlarm,
+    recordQuizResult,
     updateSettings,
     exportDataJson,
     importDataJson,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlarmClock,
   Briefcase,
@@ -9,7 +9,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import type { Alarm, MealSlot, TabKey } from './types';
-import { formatTime, toLocalDateKey, addMinutes } from './utils/rhythm';
+import { addMinutes, formatTime, toLocalDateKey } from './utils/rhythm';
+import { expandShiftsInRange } from './utils/payroll';
 import { alarmAudio } from './utils/alarmAudio';
 import {
   consumeNativePendingWakeUp,
@@ -46,6 +47,13 @@ export function App() {
     return () => window.clearInterval(id);
   }, []);
 
+  // Expand upcoming shifts (yesterday ~ +14 days) including recurring rules for Today/Meals/Alarms
+  const activeWindowShifts = useMemo(() => {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0);
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 14, 23, 59, 59);
+    return expandShiftsInRange(start, end, state.shifts, state.recurringRules, state.workplaces);
+  }, [now.getFullYear(), now.getMonth(), now.getDate(), state.shifts, state.recurringRules, state.workplaces]);
+
   // Sync alarms to Android native AlarmManager whenever alarms change
   useEffect(() => {
     if (!isAndroidNative()) return;
@@ -76,7 +84,7 @@ export function App() {
     };
   }, [store.startNewDay]);
 
-  // Web-only alarm trigger watcher (Android native uses AlarmManager + Foreground Service)
+  // Web-only alarm trigger watcher
   useEffect(() => {
     if (isAndroidNative()) return;
     if (ringingAlarm) return;
@@ -112,7 +120,7 @@ export function App() {
             body: `${matched.time} — ShiftDay 알람이 울리고 있습니다.`,
           });
         } catch {
-          // ignore notification errors in restricted contexts
+          // ignore
         }
       }
     }
@@ -130,9 +138,12 @@ export function App() {
 
   const handleDismissAndStartDay = () => {
     alarmAudio.stop();
+    const shouldStart = ringingAlarm?.autoStartDay !== false;
     setRingingAlarm(null);
-    store.startNewDay(new Date());
-    setActiveTab('today');
+    if (shouldStart) {
+      store.startNewDay(new Date());
+      setActiveTab('today');
+    }
   };
 
   const handleSnoozeAlarm = () => {
@@ -149,6 +160,8 @@ export function App() {
       autoStartDay: ringingAlarm.autoStartDay,
       sound: ringingAlarm.sound,
       snoozeMinutes: ringingAlarm.snoozeMinutes,
+      missionType: ringingAlarm.missionType,
+      missionCount: ringingAlarm.missionCount,
     });
     alarmAudio.stop();
     setRingingAlarm(null);
@@ -165,20 +178,15 @@ export function App() {
   return (
     <div
       className={`min-h-screen transition-colors ${
-        isLight
-          ? 'bg-slate-100 text-slate-900'
-          : 'bg-slate-950 text-slate-100'
+        isLight ? 'bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'
       }`}
     >
-      {/* Centered Mobile-First App Shell */}
       <div className="mx-auto flex min-h-screen max-w-lg flex-col">
         {/* Top Bar */}
         <header
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 0.875rem)' }}
           className={`sticky top-0 z-30 flex items-center justify-between px-4 pb-3.5 backdrop-blur-md border-b ${
-            isLight
-              ? 'bg-white/85 border-slate-200'
-              : 'bg-slate-950/85 border-slate-800/80'
+            isLight ? 'bg-white/85 border-slate-200' : 'bg-slate-950/85 border-slate-800/80'
           }`}
         >
           <div className="flex items-center gap-2.5">
@@ -187,7 +195,7 @@ export function App() {
             </div>
             <div>
               <h1 className={`text-sm font-extrabold tracking-tight ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                ShiftDay
+                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2</span>
               </h1>
               <p className="text-[10px] text-slate-400">
                 {isSleeping
@@ -216,6 +224,7 @@ export function App() {
               now={now}
               activeCycle={activeCycle}
               shifts={state.shifts}
+              recurringRules={state.recurringRules}
               workplaces={state.workplaces}
               mealLogs={state.mealLogs}
               settings={state.settings}
@@ -232,12 +241,17 @@ export function App() {
             <WorkView
               now={now}
               workplaces={state.workplaces}
+              recurringRules={state.recurringRules}
               shifts={state.shifts}
               onAddWorkplace={store.addWorkplace}
               onUpdateWorkplace={store.updateWorkplace}
               onDeleteWorkplace={store.deleteWorkplace}
+              onAddRecurringRule={store.addRecurringRule}
+              onUpdateRecurringRule={store.updateRecurringRule}
+              onDeleteRecurringRule={store.deleteRecurringRule}
               onAddShift={store.addShift}
               onUpdateShift={store.updateShift}
+              onOverrideRecurringShift={store.overrideRecurringShift}
               onDeleteShift={store.deleteShift}
             />
           )}
@@ -246,11 +260,12 @@ export function App() {
             <MealsView
               now={now}
               activeCycle={activeCycle}
-              shifts={state.shifts}
+              shifts={activeWindowShifts}
               workplaces={state.workplaces}
               mealLogs={state.mealLogs}
               favoriteFoods={state.favoriteFoods}
               customFoods={state.customFoods}
+              recipes={state.recipes}
               settings={state.settings}
               initialSlot={presetMealSlot}
               onConsumeInitialSlot={() => setPresetMealSlot(null)}
@@ -258,6 +273,10 @@ export function App() {
               onDeleteMealLog={store.deleteMealLog}
               onToggleFavoriteFood={store.toggleFavoriteFood}
               onAddCustomFood={store.addCustomFood}
+              onDeleteCustomFood={store.deleteCustomFood}
+              onAddRecipe={store.addRecipe}
+              onDeleteRecipe={store.deleteRecipe}
+              onUpdateSettings={store.updateSettings}
               onStartNewDay={store.startNewDay}
             />
           )}
@@ -266,8 +285,9 @@ export function App() {
             <AlarmsView
               now={now}
               alarms={state.alarms}
-              shifts={state.shifts}
+              shifts={activeWindowShifts}
               workplaces={state.workplaces}
+              quizProgress={state.quizProgress}
               settings={state.settings}
               onAddAlarm={store.addAlarm}
               onUpdateAlarm={store.updateAlarm}
@@ -294,9 +314,7 @@ export function App() {
         <nav
           style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
           className={`fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-lg ${
-            isLight
-              ? 'bg-white/90 border-slate-200'
-              : 'bg-slate-950/90 border-slate-800'
+            isLight ? 'bg-white/90 border-slate-200' : 'bg-slate-950/90 border-slate-800'
           }`}
         >
           <div className="mx-auto grid max-w-lg grid-cols-5 px-2 py-2">
@@ -307,9 +325,7 @@ export function App() {
                   key={key}
                   onClick={() => setActiveTab(key)}
                   className={`flex flex-col items-center justify-center gap-1 rounded-2xl py-1.5 transition ${
-                    active
-                      ? 'text-indigo-400 font-bold'
-                      : 'text-slate-500 hover:text-slate-300'
+                    active ? 'text-indigo-400 font-bold' : 'text-slate-500 hover:text-slate-300'
                   }`}
                 >
                   <Icon className={`h-5 w-5 ${active ? 'scale-110 transition-transform' : ''}`} />
@@ -321,10 +337,12 @@ export function App() {
         </nav>
       </div>
 
-      {/* Ringing Alarm Overlay */}
+      {/* Ringing Alarm Overlay (Web / Preview Mission) */}
       {ringingAlarm && (
         <AlarmRingingModal
           alarm={ringingAlarm}
+          quizProgress={state.quizProgress}
+          onRecordQuizResult={store.recordQuizResult}
           onDismissAndStartDay={handleDismissAndStartDay}
           onSnooze={handleSnoozeAlarm}
           onDismissOnly={handleDismissOnly}
