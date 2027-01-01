@@ -19,6 +19,7 @@ import { generateTrianglePuzzle } from '../../data/trianglePuzzle';
 import { parseKoreanNutritionLabel } from '../nutritionParser';
 import { parseSharedScheduleText } from '../scheduleImportParser';
 import { convertRawCalendarEvents } from '../googleCalendarSync';
+import { normalizeHealthSnapshot } from '../healthConnect';
 import type { DayCycle, RecurringShiftRule, WorkShift, Workplace } from '../../types';
 
 describe('Dynamic Day & Sleep Rhythm Engine', () => {
@@ -428,5 +429,36 @@ describe('v2.4 Persistence Migration & Google Calendar Auto-Sync', () => {
     expect(allDayLocal.getMonth()).toBe(0);
     expect(allDayLocal.getDate()).toBe(10);
     expect(converted[1].category).toBe('study');
+  });
+
+  it('normalizes Atflee/Samsung Health body composition and computes Katch-McArdle BMR', () => {
+    const snap = normalizeHealthSnapshot({
+      weightKg: 89.2,
+      weightAtMs: Date.now(),
+      sourceApp: 'com.sec.android.app.shealth',
+      bodyFatPercent: 25.0,
+      bmrKcal: 1810,
+      history: [{ weightKg: 89.2, measuredAtMs: Date.now(), sourceApp: 'com.sec.android.app.shealth' }],
+    });
+    expect(snap.weightKg).toBe(89.2);
+    expect(snap.bodyFatPercent).toBe(25.0);
+    expect(snap.leanBodyMassKg).toBe(66.9); // 89.2 * 0.75 = 66.9
+    expect(snap.sourceAppLabel).toContain('삼성 헬스');
+    expect(snap.history).toHaveLength(1);
+
+    const rec = computeNutritionRecommendation({
+      gender: 'male',
+      age: 27,
+      heightCm: 173,
+      weightKg: 89.2,
+      bodyFatPercent: 25.0,
+      useKatchMcArdle: true,
+      activityFactor: 1.375,
+      goal: 'lose',
+    });
+    expect(rec.bmrFormula).toContain('Katch-McArdle');
+    expect(rec.leanBodyMassKg).toBe(66.9);
+    // 370 + 21.6 * 66.9 = 1815.04 -> 1815
+    expect(rec.bmr).toBe(1815);
   });
 });

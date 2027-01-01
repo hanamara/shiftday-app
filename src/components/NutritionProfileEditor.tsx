@@ -21,8 +21,11 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
   const [ageStr, setAgeStr] = useState(String(profile.age));
   const [heightStr, setHeightStr] = useState(String(profile.heightCm));
   const [weightStr, setWeightStr] = useState(String(profile.weightKg));
+  const [bodyFatStr, setBodyFatStr] = useState(
+    profile.bodyFatPercent !== undefined ? String(profile.bodyFatPercent) : ''
+  );
 
-  // Sync only when external profile changed drastically (e.g., reset/import)
+  // Sync only when external profile changed drastically (e.g., reset/import/Health Connect sync)
   useEffect(() => {
     if (ageStr !== '' && Number(ageStr) !== profile.age) setAgeStr(String(profile.age));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -35,6 +38,13 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
     if (weightStr !== '' && Number(weightStr) !== profile.weightKg) setWeightStr(String(profile.weightKg));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile.weightKg]);
+  useEffect(() => {
+    const target = profile.bodyFatPercent !== undefined ? String(profile.bodyFatPercent) : '';
+    if (target !== '' && Number(bodyFatStr) !== profile.bodyFatPercent) {
+      setBodyFatStr(target);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.bodyFatPercent]);
 
   const rec = useMemo(() => computeNutritionRecommendation(profile), [profile]);
 
@@ -122,6 +132,43 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
         </div>
       </div>
 
+      {/* Optional Body Fat % (Auto-filled from Atflee/Samsung Health or manual) */}
+      <div className="grid grid-cols-2 gap-2 items-end">
+        <div className="min-w-0">
+          <label className="text-[10px] text-slate-400">체지방률 % (선택 · 체중계 자동)</label>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={bodyFatStr}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (raw === '' || /^\d{0,2}(\.\d?)?$/.test(raw)) {
+                setBodyFatStr(raw);
+                if (raw === '') {
+                  onChangeProfile({ ...profile, bodyFatPercent: undefined });
+                } else {
+                  const parsed = parseFloat(raw);
+                  if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 60) {
+                    onChangeProfile({ ...profile, bodyFatPercent: parsed });
+                  }
+                }
+              }
+            }}
+            placeholder="예: 22.5"
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+          />
+        </div>
+        <label className="flex items-center justify-between gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-2 text-[10px] text-slate-300 cursor-pointer">
+          <span className="leading-tight">체지방률 기반 정밀 BMR</span>
+          <input
+            type="checkbox"
+            checked={profile.useKatchMcArdle !== false}
+            onChange={(e) => onChangeProfile({ ...profile, useKatchMcArdle: e.target.checked })}
+            className="h-4 w-4 shrink-0 accent-teal-500"
+          />
+        </label>
+      </div>
+
       {/* Activity Level Selector */}
       <div>
         <label className="text-[10px] text-slate-400">평소 활동량 (칼로리 계산에 큰 영향)</label>
@@ -188,7 +235,7 @@ export const NutritionProfileEditor: React.FC<NutritionProfileEditorProps> = ({
           </p>
           <p className="text-slate-300">
             • 기초대사량(BMR): <strong>{rec.bmr.toLocaleString()} kcal</strong>{' '}
-            <span className="text-slate-500">(숨만 쉬어도 소비)</span>
+            <span className="text-slate-500">({rec.bmrFormula})</span>
           </p>
           <p className="text-slate-300">
             • 활동대사량(TDEE): <strong>{rec.tdee.toLocaleString()} kcal</strong>{' '}

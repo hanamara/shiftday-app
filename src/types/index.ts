@@ -171,12 +171,32 @@ export interface UserProfile {
   weightKg: number;
   activityFactor: number; // 1.2 ~ 1.725
   goal: NutritionGoal;
+  bodyFatPercent?: number; // 앳플리/삼성헬스(헬스 커넥트)에서 연동된 체지방률(%)
+  useKatchMcArdle?: boolean; // 체지방률 기반 정밀 BMR(Katch-McArdle) 사용 여부
 }
 
 export interface CalendarSyncSettings {
   enabled: boolean;
   selectedCalendarIds: string[]; // 비어 있으면 Google 기본 캘린더 자동 선택
   lastSyncedAt?: string;
+}
+
+export interface WeightHistoryEntry {
+  weightKg: number;
+  measuredAt: string; // ISO
+  sourceApp?: string;
+}
+
+export interface HealthSyncSettings {
+  enabled: boolean;
+  autoApplyCalorieGoal: boolean;
+  lastSyncedAt?: string;
+  latestBodyFatPercent?: number;
+  latestLeanBodyMassKg?: number;
+  latestScaleBmrKcal?: number;
+  latestMeasuredAt?: string;
+  latestSourceApp?: string;
+  weightHistory?: WeightHistoryEntry[];
 }
 
 export interface UserSettings {
@@ -198,6 +218,7 @@ export interface UserSettings {
   theme: 'dark' | 'light';
   profile: UserProfile;
   calendarSync?: CalendarSyncSettings;
+  healthSync?: HealthSyncSettings;
 }
 
 export interface QuizProgress {

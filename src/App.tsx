@@ -35,6 +35,11 @@ import {
   getCalendarPermissionStatus,
   isGoogleCalendarSyncAvailable,
 } from './utils/googleCalendarSync';
+import {
+  getHealthConnectStatus,
+  isHealthConnectNativeAvailable,
+  readHealthConnectBodyComposition,
+} from './utils/healthConnect';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: React.FC<{ className?: string }> }> = [
   { key: 'today', label: '오늘', icon: Sun },
@@ -56,6 +61,48 @@ export function App() {
   const [updateModalInfo, setUpdateModalInfo] = useState<UpdateCheckResult | null>(null);
   const [incomingSchedule, setIncomingSchedule] = useState<IncomingSchedulePayload | null>(null);
   const [calendarSyncing, setCalendarSyncing] = useState(false);
+  const [healthSyncing, setHealthSyncing] = useState(false);
+
+  const syncingHealthRef = useRef(false);
+  const runHealthConnectSync = useCallback(async () => {
+    if (!isHealthConnectNativeAvailable()) return;
+    if (!store.isHydrated) return;
+    if (!state.settings.healthSync?.enabled) return;
+    if (syncingHealthRef.current) return;
+
+    syncingHealthRef.current = true;
+    setHealthSyncing(true);
+    try {
+      const st = await getHealthConnectStatus();
+      if (!st.available || !st.hasWeightPermission) return;
+      const snap = await readHealthConnectBodyComposition(90);
+      if (snap.weightKg !== undefined || snap.bodyFatPercent !== undefined) {
+        store.applyHealthConnectSnapshot(snap);
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      syncingHealthRef.current = false;
+      setHealthSyncing(false);
+    }
+  }, [store.isHydrated, store.applyHealthConnectSnapshot, state.settings.healthSync?.enabled]);
+
+  // Auto-sync Atflee/Samsung Health via Health Connect on app launch & resume
+  useEffect(() => {
+    if (!store.isHydrated || !state.settings.healthSync?.enabled) return;
+    void runHealthConnectSync();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runHealthConnectSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [store.isHydrated, state.settings.healthSync?.enabled, runHealthConnectSync]);
 
   const syncingCalRef = useRef(false);
   const runGoogleCalendarSync = useCallback(async () => {
@@ -304,7 +351,7 @@ export function App() {
             </div>
             <div className="min-w-0">
               <h1 className={`text-sm font-extrabold tracking-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.4</span>
+                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.5</span>
               </h1>
               <p className="text-[10px] text-slate-400 truncate">
                 {isSleeping
@@ -432,7 +479,9 @@ export function App() {
               workplacesCount={state.workplaces.length}
               eventsCount={state.personalEvents.length}
               lastNativeSavedAt={store.lastNativeSavedAt}
+              healthSyncing={healthSyncing}
               onForceBackupNow={store.flushNow}
+              onApplyHealthSnapshot={store.applyHealthConnectSnapshot}
               settings={state.settings}
               onUpdateSettings={store.updateSettings}
               onExportJson={store.exportDataJson}

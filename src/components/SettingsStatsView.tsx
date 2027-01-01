@@ -27,6 +27,8 @@ import {
   type UpdateCheckResult,
 } from '../utils/appUpdater';
 import { isNativeStateStorageAvailable } from '../utils/nativeStateStorage';
+import type { BodyCompositionSnapshot } from '../utils/healthConnect';
+import { HealthConnectSyncCard } from './HealthConnectSyncCard';
 import { NutritionProfileEditor } from './NutritionProfileEditor';
 
 interface SettingsStatsViewProps {
@@ -35,7 +37,9 @@ interface SettingsStatsViewProps {
   workplacesCount: number;
   eventsCount: number;
   lastNativeSavedAt: number;
+  healthSyncing?: boolean;
   onForceBackupNow: () => Promise<boolean>;
+  onApplyHealthSnapshot: (snapshot: BodyCompositionSnapshot) => void;
   settings: UserSettings;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onExportJson: () => string;
@@ -51,7 +55,9 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
   workplacesCount,
   eventsCount,
   lastNativeSavedAt,
+  healthSyncing = false,
   onForceBackupNow,
+  onApplyHealthSnapshot,
   settings,
   onUpdateSettings,
   onExportJson,
@@ -390,6 +396,24 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* Atflee -> Samsung Health -> Health Connect Auto-Sync */}
+      <HealthConnectSyncCard
+        healthSync={settings.healthSync}
+        currentWeightKg={settings.profile.weightKg}
+        syncing={healthSyncing}
+        onUpdateHealthSync={(patch) =>
+          onUpdateSettings({
+            healthSync: {
+              enabled: settings.healthSync?.enabled ?? false,
+              autoApplyCalorieGoal: settings.healthSync?.autoApplyCalorieGoal ?? true,
+              ...patch,
+            },
+          })
+        }
+        onApplySnapshot={onApplyHealthSnapshot}
+        onNotify={showNotice}
+      />
 
       {/* Personalized Nutrition & Body Profile */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">

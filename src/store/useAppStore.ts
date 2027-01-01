@@ -5,6 +5,7 @@ import type {
   CalendarSyncSettings,
   DayCycle,
   FoodItem,
+  HealthSyncSettings,
   MealLog,
   PersonalEvent,
   Recipe,
@@ -14,7 +15,8 @@ import type {
   WorkShift,
   Workplace,
 } from '../types';
-import { addHours, addMinutes, toLocalDateKey } from '../utils/rhythm';
+import { addHours, addMinutes, computeNutritionRecommendation, toLocalDateKey } from '../utils/rhythm';
+import type { BodyCompositionSnapshot } from '../utils/healthConnect';
 import { DEFAULT_INSURANCE_OPTIONS } from '../utils/payroll';
 import { loadNativeApiKeysBackup, saveNativeApiKeysBackup } from '../utils/nativeAlarm';
 import {
@@ -33,6 +35,11 @@ export function generateId(prefix: string): string {
 export const DEFAULT_CALENDAR_SYNC: CalendarSyncSettings = {
   enabled: false,
   selectedCalendarIds: [],
+};
+
+export const DEFAULT_HEALTH_SYNC: HealthSyncSettings = {
+  enabled: false,
+  autoApplyCalorieGoal: true,
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -59,8 +66,10 @@ export const DEFAULT_SETTINGS: UserSettings = {
     weightKg: 70,
     activityFactor: 1.375,
     goal: 'maintain',
+    useKatchMcArdle: true,
   },
   calendarSync: { ...DEFAULT_CALENDAR_SYNC },
+  healthSync: { ...DEFAULT_HEALTH_SYNC },
 };
 
 export function createSampleState(now: Date = new Date()): AppState {
@@ -389,6 +398,10 @@ export function normalizeParsedState(parsed: Partial<AppState>, fallbackUpdatedA
       calendarSync: {
         ...DEFAULT_CALENDAR_SYNC,
         ...(parsed.settings?.calendarSync ?? {}),
+      },
+      healthSync: {
+        ...DEFAULT_HEALTH_SYNC,
+        ...(parsed.settings?.healthSync ?? {}),
       },
     },
     meta: {
@@ -1126,8 +1139,57 @@ export function useAppStore() {
                 ...patch.calendarSync,
               }
             : prev.settings.calendarSync,
+          healthSync: patch.healthSync
+            ? {
+                ...DEFAULT_HEALTH_SYNC,
+                ...(prev.settings.healthSync ?? {}),
+                ...patch.healthSync,
+              }
+            : prev.settings.healthSync,
         },
       }));
+    },
+    [commitState]
+  );
+
+  const applyHealthConnectSnapshot = useCallback(
+    (snapshot: BodyCompositionSnapshot) => {
+      commitState((prev) => {
+        const curHealth = prev.settings.healthSync ?? { ...DEFAULT_HEALTH_SYNC };
+        const nextProfile = {
+          ...prev.settings.profile,
+          weightKg: snapshot.weightKg ?? prev.settings.profile.weightKg,
+          heightCm: snapshot.heightCm ?? prev.settings.profile.heightCm,
+          bodyFatPercent: snapshot.bodyFatPercent ?? prev.settings.profile.bodyFatPercent,
+          useKatchMcArdle: prev.settings.profile.useKatchMcArdle ?? true,
+        };
+
+        const autoApply = curHealth.autoApplyCalorieGoal !== false;
+        const nextCalorieGoal =
+          autoApply && (snapshot.weightKg !== undefined || snapshot.bodyFatPercent !== undefined)
+            ? computeNutritionRecommendation(nextProfile).targetCalories
+            : prev.settings.dailyCalorieGoal;
+
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            profile: nextProfile,
+            dailyCalorieGoal: nextCalorieGoal,
+            healthSync: {
+              ...curHealth,
+              lastSyncedAt: new Date().toISOString(),
+              latestBodyFatPercent: snapshot.bodyFatPercent ?? curHealth.latestBodyFatPercent,
+              latestLeanBodyMassKg: snapshot.leanBodyMassKg ?? curHealth.latestLeanBodyMassKg,
+              latestScaleBmrKcal: snapshot.bmrKcal ?? curHealth.latestScaleBmrKcal,
+              latestMeasuredAt: snapshot.weightAtIso ?? curHealth.latestMeasuredAt,
+              latestSourceApp: snapshot.sourceAppLabel ?? curHealth.latestSourceApp,
+              weightHistory:
+                snapshot.history.length > 0 ? snapshot.history : curHealth.weightHistory,
+            },
+          },
+        };
+      });
     },
     [commitState]
   );
@@ -1218,6 +1280,7 @@ export function useAppStore() {
     deleteAlarm,
     recordQuizResult,
     updateSettings,
+    applyHealthConnectSnapshot,
     exportDataJson,
     importDataJson,
     resetToEmpty,

@@ -402,6 +402,8 @@ export function computeUpcomingEventAdvice(
 
 export interface NutritionRecommendation {
   bmr: number;
+  bmrFormula: string;
+  leanBodyMassKg?: number;
   tdee: number;
   targetCalories: number;
   deltaCalories: number;
@@ -440,11 +442,24 @@ export function computeNutritionRecommendation(profile: UserProfile): NutritionR
       ? Math.round((idealWeight + (profile.weightKg - idealWeight) * 0.4) * 10) / 10
       : profile.weightKg;
 
-  const bmrRaw =
-    10 * profile.weightKg +
-    6.25 * profile.heightCm -
-    5 * profile.age +
-    (profile.gender === 'male' ? 5 : -161);
+  const hasValidBodyFat =
+    typeof profile.bodyFatPercent === 'number' &&
+    profile.bodyFatPercent >= 5 &&
+    profile.bodyFatPercent <= 60;
+  const useKatch = hasValidBodyFat && profile.useKatchMcArdle !== false;
+  const leanBodyMassKg = hasValidBodyFat
+    ? Math.round(profile.weightKg * (1 - profile.bodyFatPercent! / 100) * 10) / 10
+    : undefined;
+
+  const bmrRaw = useKatch && leanBodyMassKg
+    ? 370 + 21.6 * leanBodyMassKg
+    : 10 * profile.weightKg +
+      6.25 * profile.heightCm -
+      5 * profile.age +
+      (profile.gender === 'male' ? 5 : -161);
+  const bmrFormula = useKatch && leanBodyMassKg
+    ? `Katch-McArdle (체지방 ${profile.bodyFatPercent}% · 제지방 ${leanBodyMassKg}kg 반영)`
+    : 'Mifflin-St Jeor (체중·신장·나이 기준)';
   const bmr = Math.max(1000, Math.round(bmrRaw));
   const activity = profile.activityFactor || 1.375;
   const activityObj =
@@ -459,21 +474,25 @@ export function computeNutritionRecommendation(profile: UserProfile): NutritionR
   if (profile.goal === 'lose') {
     deltaCalories = -500;
     goalLabel = '체중 감량';
-    proteinPerKg = 1.8;
+    proteinPerKg = useKatch ? 2.1 : 1.8;
     const rawTarget = tdee - 500;
     const clampedToBmr = rawTarget < bmr;
     calorieReason = clampedToBmr
       ? `활동대사량(${tdee}kcal)에서 하루 500kcal를 빼면 기초대사량(${bmr}kcal)보다 낮아져 근손실·요요 위험이 커집니다. 안전한 감량을 위해 최소 기초대사량(${bmr}kcal) 선으로 보호했습니다.`
-      : `하루 소비열량(TDEE ${tdee}kcal)에서 500kcal 적자를 두어 주당 약 0.45kg의 지방을 안전하게 감량하는 목표입니다. 체중이 높거나 활동량이 많을수록 기초·활동대사량이 커지므로 감량 칼로리도 함께 높게 계산됩니다.`;
+      : `하루 소비열량(TDEE ${tdee}kcal)에서 500kcal 적자를 두어 주당 약 0.45kg의 지방을 안전하게 감량하는 목표입니다.${
+          useKatch
+            ? ' 체중계 체지방률을 반영한 제지방량(LBM) 기준이라 일반 체중 공식보다 정밀합니다.'
+            : ' 체중이 높거나 활동량이 많을수록 기초·활동대사량이 커지므로 감량 칼로리도 함께 높게 계산됩니다.'
+        }`;
   } else if (profile.goal === 'gain') {
     deltaCalories = 300;
     goalLabel = '근육 증가';
-    proteinPerKg = 1.8;
+    proteinPerKg = useKatch ? 2.1 : 1.8;
     calorieReason = `하루 소비열량(TDEE ${tdee}kcal)에 +300kcal의 적정 잉여 열량을 더해, 체지방 증가를 최소화하면서 근육 합성(린매스업)에 필요한 에너지를 확보하는 목표입니다.`;
   } else {
     deltaCalories = 0;
     goalLabel = '체중 유지';
-    proteinPerKg = 1.4;
+    proteinPerKg = useKatch ? 1.7 : 1.4;
     calorieReason = `현재 체중을 안정적으로 유지하기 위해 하루 총 소비열량(TDEE ${tdee}kcal)과 동일하게 맞추었습니다.`;
   }
 
@@ -482,7 +501,8 @@ export function computeNutritionRecommendation(profile: UserProfile): NutritionR
     Math.round((tdee + deltaCalories) / 10) * 10
   );
 
-  const proteinG = Math.round(adjustedWeightKg * proteinPerKg);
+  const proteinBasisKg = useKatch && leanBodyMassKg ? leanBodyMassKg : adjustedWeightKg;
+  const proteinG = Math.round(proteinBasisKg * proteinPerKg);
   const fatG = Math.round((targetCalories * 0.25) / 9);
   const carbsG = Math.max(80, Math.round((targetCalories - proteinG * 4 - fatG * 9) / 4));
 
@@ -492,7 +512,9 @@ export function computeNutritionRecommendation(profile: UserProfile): NutritionR
   const carbsPct = Math.max(0, 100 - proteinPct - fatPct);
 
   const weightBasisNote =
-    bmi >= 25
+    useKatch && leanBodyMassKg
+      ? `체중계 측정 제지방량(${leanBodyMassKg}kg) × ${proteinPerKg}g`
+      : bmi >= 25
       ? `BMI ${bmi.toFixed(1)} 기준으로 과다 산출을 막기 위해 보정체중(${adjustedWeightKg}kg) × ${proteinPerKg}g`
       : `체중(${profile.weightKg}kg) × ${proteinPerKg}g`;
 
@@ -505,6 +527,8 @@ export function computeNutritionRecommendation(profile: UserProfile): NutritionR
 
   return {
     bmr,
+    bmrFormula,
+    leanBodyMassKg,
     tdee,
     targetCalories,
     deltaCalories: targetCalories - tdee,

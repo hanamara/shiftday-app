@@ -6,6 +6,7 @@ import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
 import com.hanamara.shiftday.alarm.ShiftAlarmPlugin;
 import com.hanamara.shiftday.calendar.CalendarSyncPlugin;
+import com.hanamara.shiftday.health.HealthConnectPlugin;
 import com.hanamara.shiftday.intent.IncomingSchedulePlugin;
 import com.hanamara.shiftday.ocr.NutritionOcrPlugin;
 import com.hanamara.shiftday.storage.AppStateStoragePlugin;
@@ -17,6 +18,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppStateStoragePlugin.class);
         registerPlugin(CalendarSyncPlugin.class);
+        registerPlugin(HealthConnectPlugin.class);
         registerPlugin(ShiftAlarmPlugin.class);
         registerPlugin(AppUpdaterPlugin.class);
         registerPlugin(NutritionOcrPlugin.class);
