@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import type { Alarm, AlarmMissionType } from '../types';
+import type { Alarm, AlarmMissionType, MissionDifficulty } from '../types';
 
 export interface NativeAlarmPermissionStatus {
   isNative: boolean;
@@ -33,6 +33,7 @@ interface ShiftAlarmPluginInterface {
     label: string;
     forceVolume: boolean;
     missionType: AlarmMissionType;
+    missionDifficulty: MissionDifficulty;
     missionCount: number;
   }): Promise<void>;
   saveApiKeysBackup(options: { keysJson: string }): Promise<void>;
@@ -120,8 +121,9 @@ export async function openNativeFullScreenSettings(): Promise<void> {
 
 export async function scheduleNativeTestAlarm(
   delaySeconds = 5,
-  label = '전기기사 실기 기상 알람 테스트',
-  missionType: AlarmMissionType = 'electrical_quiz',
+  label = '삼각형 개수 세기 테스트',
+  missionType: AlarmMissionType = 'triangle_count',
+  missionDifficulty: MissionDifficulty = 'medium',
   missionCount = 1
 ): Promise<void> {
   if (!isAndroidNative()) return;
@@ -130,6 +132,7 @@ export async function scheduleNativeTestAlarm(
     label,
     forceVolume: true,
     missionType,
+    missionDifficulty,
     missionCount,
   });
 }

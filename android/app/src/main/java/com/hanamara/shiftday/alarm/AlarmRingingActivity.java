@@ -22,24 +22,26 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Full-screen lock-screen alarm UI with Anki-style Electrical Engineer Practical Exam
- * (전기기사 실기) multiple-choice mission & Math mission.
+ * Full-screen lock-screen alarm UI with Triangle Count (하/중/상, 4 confusing number cards)
+ * & Math mission. Strictly prevents test alarms from modifying real wake-up (T0).
  */
 public class AlarmRingingActivity extends AppCompatActivity {
 
     private int snoozeMinutes = 5;
     private String missionType = "none";
+    private String missionDifficulty = "medium";
     private int missionTargetCount = 1;
+    private boolean isTestAlarm = false;
     private int solvedCount = 0;
 
-    private ElectricalQuizBank.Question currentQuestion;
-    private final Set<String> seenQuestionIds = new HashSet<>();
+    private TrianglePuzzleEngine.Puzzle currentPuzzle;
+    private final Set<String> seenIds = new HashSet<>();
 
-    // Dynamic Quiz Views
     private TextView progressText;
-    private TextView categoryBadge;
-    private TextView questionText;
+    private TextView subTitleText;
     private TextView feedbackBox;
+    private TrianglePuzzleView puzzleCanvas;
+    private TextView mathBigText;
     private final Button[] choiceButtons = new Button[4];
 
     @Override
@@ -57,11 +59,12 @@ public class AlarmRingingActivity extends AppCompatActivity {
             km.requestDismissKeyguard(this, null);
         }
 
-        // Prevent bypassing alarm mission with Back button
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                // Intentionally blocked while alarm is ringing
+                if (isTestAlarm) {
+                    finishDismissOnly();
+                }
             }
         });
 
@@ -72,17 +75,39 @@ public class AlarmRingingActivity extends AppCompatActivity {
         snoozeMinutes = getIntent().getIntExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, 5);
         missionType = getIntent().getStringExtra(AlarmScheduler.EXTRA_MISSION_TYPE);
         if (missionType == null) missionType = "none";
+        if ("electrical_quiz".equals(missionType)) missionType = "triangle_count";
+        missionDifficulty = getIntent().getStringExtra(AlarmScheduler.EXTRA_MISSION_DIFFICULTY);
+        if (missionDifficulty == null) missionDifficulty = "medium";
         missionTargetCount = Math.max(1, getIntent().getIntExtra(AlarmScheduler.EXTRA_MISSION_COUNT, 1));
+        isTestAlarm = getIntent().getBooleanExtra(AlarmScheduler.EXTRA_IS_TEST, false);
 
-        if ("electrical_quiz".equals(missionType) || "math".equals(missionType)) {
-            setContentView(buildQuizMissionUi(timeStr, label));
-            loadNextQuestion(null);
+        if ("triangle_count".equals(missionType) || "math".equals(missionType)) {
+            setContentView(buildMissionUi(timeStr, label));
+            loadNextPuzzle(null);
         } else {
             setContentView(buildSimpleUi(timeStr, label));
         }
     }
 
-    private ScrollView buildQuizMissionUi(String timeStr, String label) {
+    private void finishDismissOnly() {
+        Intent svc = new Intent(this, AlarmRingingService.class);
+        svc.setAction(AlarmRingingService.ACTION_DISMISS_ONLY);
+        startService(svc);
+        finish();
+    }
+
+    private void finishAndWakeIfNotTest() {
+        Intent svc = new Intent(this, AlarmRingingService.class);
+        svc.setAction(
+            isTestAlarm
+                ? AlarmRingingService.ACTION_DISMISS_ONLY
+                : AlarmRingingService.ACTION_DISMISS_AND_WAKE
+        );
+        startService(svc);
+        finish();
+    }
+
+    private ScrollView buildMissionUi(String timeStr, String label) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.parseColor("#020617"));
@@ -91,13 +116,12 @@ public class AlarmRingingActivity extends AppCompatActivity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         int pad = dp(20);
-        root.setPadding(pad, dp(40), pad, dp(32));
+        root.setPadding(pad, dp(36), pad, dp(28));
 
-        // Top Header
         TextView header = new TextView(this);
-        header.setText("⏰ " + timeStr + " · " + label);
+        header.setText("⏰ " + timeStr + " · " + label + (isTestAlarm ? " [테스트]" : ""));
         header.setTextColor(Color.parseColor("#FBBF24"));
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setGravity(Gravity.CENTER);
         root.addView(header);
@@ -112,14 +136,24 @@ public class AlarmRingingActivity extends AppCompatActivity {
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
         progLp.topMargin = dp(6);
-        progLp.bottomMargin = dp(16);
         root.addView(progressText, progLp);
 
-        // Feedback / Explanation box (for wrong answer or "모름" skip)
+        subTitleText = new TextView(this);
+        subTitleText.setTextColor(Color.parseColor("#94A3B8"));
+        subTitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subTitleText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        subLp.topMargin = dp(4);
+        subLp.bottomMargin = dp(12);
+        root.addView(subTitleText, subLp);
+
         feedbackBox = new TextView(this);
         feedbackBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         feedbackBox.setTextColor(Color.parseColor("#FDE68A"));
-        feedbackBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        feedbackBox.setPadding(dp(14), dp(10), dp(14), dp(10));
         GradientDrawable fbBg = new GradientDrawable();
         fbBg.setColor(Color.parseColor("#1E1B4B"));
         fbBg.setStroke(dp(1), Color.parseColor("#6366F1"));
@@ -130,61 +164,61 @@ public class AlarmRingingActivity extends AppCompatActivity {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        fbLp.bottomMargin = dp(14);
+        fbLp.bottomMargin = dp(12);
         root.addView(feedbackBox, fbLp);
 
-        // Question Card
-        LinearLayout qCard = new LinearLayout(this);
-        qCard.setOrientation(LinearLayout.VERTICAL);
-        qCard.setPadding(dp(18), dp(18), dp(18), dp(18));
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor("#0F172A"));
-        cardBg.setStroke(dp(1), Color.parseColor("#334155"));
-        cardBg.setCornerRadius(dp(20));
-        qCard.setBackground(cardBg);
-
-        categoryBadge = new TextView(this);
-        categoryBadge.setTextColor(Color.parseColor("#818CF8"));
-        categoryBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        categoryBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        qCard.addView(categoryBadge);
-
-        questionText = new TextView(this);
-        questionText.setTextColor(Color.WHITE);
-        questionText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        questionText.setTypeface(Typeface.DEFAULT_BOLD);
-        questionText.setLineSpacing(dp(4), 1.0f);
-        LinearLayout.LayoutParams qTextLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        qTextLp.topMargin = dp(8);
-        qCard.addView(questionText, qTextLp);
-
-        LinearLayout.LayoutParams qCardLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        qCardLp.bottomMargin = dp(16);
-        root.addView(qCard, qCardLp);
-
-        // 4 Choice Buttons
-        for (int i = 0; i < 4; i++) {
-            final int choiceIdx = i;
-            Button btn = makeChoiceButton("");
-            btn.setOnClickListener(v -> onSelectChoice(choiceIdx));
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+        if ("triangle_count".equals(missionType)) {
+            puzzleCanvas = new TrianglePuzzleView(this);
+            LinearLayout.LayoutParams canvasLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(250)
+            );
+            canvasLp.bottomMargin = dp(16);
+            root.addView(puzzleCanvas, canvasLp);
+        } else {
+            mathBigText = new TextView(this);
+            mathBigText.setTextColor(Color.parseColor("#FBBF24"));
+            mathBigText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36);
+            mathBigText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            mathBigText.setGravity(Gravity.CENTER);
+            mathBigText.setPadding(dp(16), dp(36), dp(16), dp(36));
+            GradientDrawable mBg = new GradientDrawable();
+            mBg.setColor(Color.parseColor("#0F172A"));
+            mBg.setStroke(dp(1), Color.parseColor("#334155"));
+            mBg.setCornerRadius(dp(20));
+            mathBigText.setBackground(mBg);
+            LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             );
-            cLp.bottomMargin = dp(10);
-            choiceButtons[i] = btn;
-            root.addView(btn, cLp);
+            mLp.bottomMargin = dp(18);
+            root.addView(mathBigText, mLp);
         }
 
-        // "모름 / 다른 문제 풀기" Button (Anki skip with answer reveal)
+        // 2x2 Confusing Number Cards Grid
+        for (int row = 0; row < 2; row++) {
+            LinearLayout rowLayout = new LinearLayout(this);
+            rowLayout.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            rowLp.bottomMargin = dp(10);
+
+            for (int col = 0; col < 2; col++) {
+                final int idx = row * 2 + col;
+                Button btn = makeCardButton("");
+                btn.setOnClickListener(v -> onSelectCard(idx));
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(68), 1f);
+                if (col == 0) bLp.rightMargin = dp(10);
+                choiceButtons[idx] = btn;
+                rowLayout.addView(btn, bLp);
+            }
+            root.addView(rowLayout, rowLp);
+        }
+
         Button skipBtn = makeRoundedButton(
-            "❓ 모름 · 정답 확인하고 다른 문제 풀기",
+            "❓ 모름 · 정답 보고 다른 문제 풀기",
             "#334155",
             "#FDE68A",
             14
@@ -197,74 +231,71 @@ public class AlarmRingingActivity extends AppCompatActivity {
         skipLp.topMargin = dp(6);
         root.addView(skipBtn, skipLp);
 
+        if (isTestAlarm) {
+            Button closeBtn = makeRoundedButton("테스트 알람 닫기 (기상 미반영)", "#1E293B", "#94A3B8", 13);
+            closeBtn.setOnClickListener(v -> finishDismissOnly());
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            );
+            cLp.topMargin = dp(10);
+            root.addView(closeBtn, cLp);
+        }
+
         scroll.addView(root);
         return scroll;
     }
 
-    private void loadNextQuestion(String previousExplanationNotice) {
+    private void loadNextPuzzle(String notice) {
         if ("math".equals(missionType)) {
-            currentQuestion = ElectricalQuizBank.generateMathQuestion();
+            currentPuzzle = TrianglePuzzleEngine.generateMath();
             progressText.setText("🔢 암산 기상 미션 (" + solvedCount + " / " + missionTargetCount + ")");
+            subTitleText.setText("정답 카드를 선택하세요");
+            if (mathBigText != null) mathBigText.setText(currentPuzzle.title);
         } else {
-            currentQuestion = ElectricalQuizBank.pickWeighted(this, seenQuestionIds);
-            seenQuestionIds.add(currentQuestion.id);
-            progressText.setText("⚡ 전기기사 실기 미션 (" + solvedCount + " / " + missionTargetCount + ")");
+            currentPuzzle = TrianglePuzzleEngine.generate(missionDifficulty, seenIds);
+            seenIds.add(currentPuzzle.id);
+            String diffKr = "easy".equals(missionDifficulty) ? "하" : "hard".equals(missionDifficulty) ? "상" : "중";
+            progressText.setText("🔺 최대 삼각형 개수 세기 (" + solvedCount + " / " + missionTargetCount + ")");
+            subTitleText.setText("난이도 [" + diffKr + "] · " + currentPuzzle.title + " · 맞출 때까지 알람 유지");
+            if (puzzleCanvas != null) puzzleCanvas.setSegments(currentPuzzle.segments);
         }
 
-        categoryBadge.setText("[" + currentQuestion.category + "] 맞출 때까지 알람이 유지됩니다");
-        questionText.setText(currentQuestion.question);
-
-        String[] prefixes = new String[] { "① ", "② ", "③ ", "④ " };
+        String suffix = "triangle_count".equals(missionType) ? "개" : "";
         for (int i = 0; i < 4; i++) {
-            choiceButtons[i].setText(prefixes[i] + currentQuestion.choices[i]);
-            styleChoiceButton(choiceButtons[i], "#1E293B", "#475569");
+            choiceButtons[i].setText(currentPuzzle.choices[i] + suffix);
+            styleCardButton(choiceButtons[i], "#1E293B", "#475569");
         }
 
-        if (previousExplanationNotice != null && !previousExplanationNotice.isEmpty()) {
-            feedbackBox.setText(previousExplanationNotice);
+        if (notice != null && !notice.isEmpty()) {
+            feedbackBox.setText(notice);
             feedbackBox.setVisibility(View.VISIBLE);
         } else {
             feedbackBox.setVisibility(View.GONE);
         }
     }
 
-    private void onSelectChoice(int idx) {
-        if (currentQuestion == null) return;
-
-        if (idx == currentQuestion.answerIndex) {
-            if ("electrical_quiz".equals(missionType)) {
-                ElectricalQuizBank.recordCorrect(this, currentQuestion.id);
-            }
+    private void onSelectCard(int idx) {
+        if (currentPuzzle == null) return;
+        int picked = currentPuzzle.choices[idx];
+        if (picked == currentPuzzle.answer) {
             solvedCount++;
             if (solvedCount >= missionTargetCount) {
-                // Mission Accomplished -> Stop alarm & Start Day T0!
-                Intent svc = new Intent(this, AlarmRingingService.class);
-                svc.setAction(AlarmRingingService.ACTION_DISMISS_AND_WAKE);
-                startService(svc);
-                finish();
+                finishAndWakeIfNotTest();
             } else {
-                loadNextQuestion("✅ 정답! " + currentQuestion.explanation + "\n다음 문제를 풀어주세요!");
+                loadNextPuzzle("✅ 정답 (" + currentPuzzle.answer + "개)! 다음 도형도 세어보세요!");
             }
         } else {
-            if ("electrical_quiz".equals(missionType)) {
-                ElectricalQuizBank.recordMiss(this, currentQuestion.id);
-            }
-            styleChoiceButton(choiceButtons[idx], "#4C0519", "#F43F5E");
-            feedbackBox.setText("❌ 오답입니다! 다시 선택하거나 아래 [모름 · 다른 문제 풀기]를 누르세요.");
+            styleCardButton(choiceButtons[idx], "#4C0519", "#F43F5E");
+            feedbackBox.setText("❌ " + picked + "은(는) 오답입니다! 다시 세어보거나 [모름 · 다른 문제]를 누르세요.");
             feedbackBox.setVisibility(View.VISIBLE);
         }
     }
 
     private void onSkipUnknown() {
-        if (currentQuestion == null) return;
-        if ("electrical_quiz".equals(missionType)) {
-            ElectricalQuizBank.recordMiss(this, currentQuestion.id);
-        }
-        String answerText = currentQuestion.choices[currentQuestion.answerIndex];
-        String notice =
-            "💡 직전 정답: " + answerText + "\n" +
-            "📌 " + currentQuestion.explanation + "\n(Anki 복습 목록에 가중치 저장됨 · 새 문제로 도전!)";
-        loadNextQuestion(notice);
+        if (currentPuzzle == null) return;
+        String unit = "triangle_count".equals(missionType) ? "개" : "";
+        loadNextPuzzle("💡 직전 정답은 " + currentPuzzle.answer + unit + "였습니다! 새 문제에 도전하세요.");
     }
 
     private LinearLayout buildSimpleUi(String timeStr, String label) {
@@ -276,7 +307,7 @@ public class AlarmRingingActivity extends AppCompatActivity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView badge = new TextView(this);
-        badge.setText("⏰ SHIFTDAY ALARM · 무음 모드 돌파 재생 중");
+        badge.setText(isTestAlarm ? "⏰ TEST ALARM (기상 미반영)" : "⏰ SHIFTDAY ALARM · 무음 모드 돌파 재생 중");
         badge.setTextColor(Color.parseColor("#FBBF24"));
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
@@ -310,78 +341,65 @@ public class AlarmRingingActivity extends AppCompatActivity {
         labelLp.bottomMargin = dp(44);
         root.addView(labelView, labelLp);
 
-        Button wakeBtn = makeRoundedButton(
-            "☀️  알람 끄고 오늘 하루(T₀) 시작",
-            "#F59E0B",
-            "#020617",
-            17
-        );
-        wakeBtn.setOnClickListener(v -> {
-            Intent svc = new Intent(this, AlarmRingingService.class);
-            svc.setAction(AlarmRingingService.ACTION_DISMISS_AND_WAKE);
-            startService(svc);
-            finish();
-        });
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(60)
-        );
-        btnLp.bottomMargin = dp(14);
-        root.addView(wakeBtn, btnLp);
+        if (!isTestAlarm) {
+            Button wakeBtn = makeRoundedButton("☀️  알람 끄고 오늘 하루(T₀) 시작", "#F59E0B", "#020617", 17);
+            wakeBtn.setOnClickListener(v -> finishAndWakeIfNotTest());
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(60)
+            );
+            btnLp.bottomMargin = dp(14);
+            root.addView(wakeBtn, btnLp);
 
-        Button snoozeBtn = makeRoundedButton(
-            "⏰  " + snoozeMinutes + "분 뒤 다시 울림 (스누즈)",
-            "#312E81",
-            "#E0E7FF",
-            15
-        );
-        snoozeBtn.setOnClickListener(v -> {
-            Intent svc = new Intent(this, AlarmRingingService.class);
-            svc.setAction(AlarmRingingService.ACTION_SNOOZE);
-            svc.putExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, snoozeMinutes);
-            startService(svc);
-            finish();
-        });
-        LinearLayout.LayoutParams snoozeLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(54)
-        );
-        snoozeLp.bottomMargin = dp(14);
-        root.addView(snoozeBtn, snoozeLp);
+            Button snoozeBtn = makeRoundedButton("⏰  " + snoozeMinutes + "분 뒤 다시 울림", "#312E81", "#E0E7FF", 15);
+            snoozeBtn.setOnClickListener(v -> {
+                Intent svc = new Intent(this, AlarmRingingService.class);
+                svc.setAction(AlarmRingingService.ACTION_SNOOZE);
+                svc.putExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, snoozeMinutes);
+                startService(svc);
+                finish();
+            });
+            LinearLayout.LayoutParams snoozeLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(54)
+            );
+            snoozeLp.bottomMargin = dp(14);
+            root.addView(snoozeBtn, snoozeLp);
+        }
 
-        Button dismissBtn = makeRoundedButton("알람만 끄기", "#1E293B", "#94A3B8", 14);
-        dismissBtn.setOnClickListener(v -> {
-            Intent svc = new Intent(this, AlarmRingingService.class);
-            svc.setAction(AlarmRingingService.ACTION_DISMISS_ONLY);
-            startService(svc);
-            finish();
-        });
+        Button dismissBtn = makeRoundedButton(
+            isTestAlarm ? "테스트 알람 끄기" : "알람만 끄기",
+            "#1E293B",
+            "#E2E8F0",
+            14
+        );
+        dismissBtn.setOnClickListener(v -> finishDismissOnly());
         LinearLayout.LayoutParams dismissLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(48)
+            dp(50)
         );
         root.addView(dismissBtn, dismissLp);
 
         return root;
     }
 
-    private Button makeChoiceButton(String text) {
+    private Button makeCardButton(String text) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setGravity(Gravity.CENTER);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setPadding(dp(16), dp(14), dp(16), dp(14));
-        styleChoiceButton(b, "#1E293B", "#475569");
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        b.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        styleCardButton(b, "#1E293B", "#475569");
         return b;
     }
 
-    private void styleChoiceButton(Button b, String bgHex, String strokeHex) {
+    private void styleCardButton(Button b, String bgHex, String strokeHex) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(bgHex));
         bg.setStroke(dp(1), Color.parseColor(strokeHex));
-        bg.setCornerRadius(dp(14));
+        bg.setCornerRadius(dp(16));
         b.setBackground(bg);
     }
 

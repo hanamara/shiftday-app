@@ -30,7 +30,9 @@ public class AlarmScheduler {
     public static final String EXTRA_FORCE_VOLUME = "extra_force_volume";
     public static final String EXTRA_IS_REPEATING = "extra_is_repeating";
     public static final String EXTRA_MISSION_TYPE = "extra_mission_type";
+    public static final String EXTRA_MISSION_DIFFICULTY = "extra_mission_difficulty";
     public static final String EXTRA_MISSION_COUNT = "extra_mission_count";
+    public static final String EXTRA_IS_TEST = "extra_is_test";
 
     public static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -95,6 +97,7 @@ public class AlarmScheduler {
                 int snoozeMinutes = obj.optInt("snoozeMinutes", 5);
                 boolean autoStartDay = obj.optBoolean("autoStartDay", true);
                 String missionType = obj.optString("missionType", "none");
+                String missionDifficulty = obj.optString("missionDifficulty", "medium");
                 int missionCount = Math.max(1, Math.min(5, obj.optInt("missionCount", 1)));
                 JSONArray repeatArr = obj.optJSONArray("repeatDays");
 
@@ -116,7 +119,9 @@ public class AlarmScheduler {
                     true,
                     isRepeating,
                     missionType,
-                    missionCount
+                    missionDifficulty,
+                    missionCount,
+                    false
                 );
                 newCodes.add(String.valueOf(requestCode));
                 count++;
@@ -139,7 +144,9 @@ public class AlarmScheduler {
         boolean forceVolume,
         boolean isRepeating,
         String missionType,
-        int missionCount
+        String missionDifficulty,
+        int missionCount,
+        boolean isTest
     ) {
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
@@ -153,7 +160,9 @@ public class AlarmScheduler {
         receiverIntent.putExtra(EXTRA_FORCE_VOLUME, forceVolume);
         receiverIntent.putExtra(EXTRA_IS_REPEATING, isRepeating);
         receiverIntent.putExtra(EXTRA_MISSION_TYPE, missionType != null ? missionType : "none");
+        receiverIntent.putExtra(EXTRA_MISSION_DIFFICULTY, missionDifficulty != null ? missionDifficulty : "medium");
         receiverIntent.putExtra(EXTRA_MISSION_COUNT, Math.max(1, missionCount));
+        receiverIntent.putExtra(EXTRA_IS_TEST, isTest);
 
         PendingIntent operation = PendingIntent.getBroadcast(
             context,

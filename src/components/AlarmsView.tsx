@@ -11,15 +11,15 @@ import {
   Smartphone,
   Sun,
   Trash2,
+  Triangle,
   Volume2,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   Alarm,
   AlarmMissionType,
   AlarmSound,
-  QuizProgress,
+  MissionDifficulty,
   UserSettings,
   WorkShift,
   Workplace,
@@ -47,7 +47,6 @@ interface AlarmsViewProps {
   alarms: Alarm[];
   shifts: WorkShift[];
   workplaces: Workplace[];
-  quizProgress: QuizProgress;
   settings: UserSettings;
   onAddAlarm: (alarm: Omit<Alarm, 'id'>) => void;
   onUpdateAlarm: (id: string, patch: Partial<Alarm>) => void;
@@ -64,8 +63,14 @@ const SOUND_LABELS: Record<AlarmSound, string> = {
 
 const MISSION_LABELS: Record<AlarmMissionType, string> = {
   none: '바로 끄기',
-  electrical_quiz: '⚡ 전기기사 실기 퀴즈',
+  triangle_count: '🔺 삼각형 개수 세기',
   math: '🔢 빠른 암산',
+};
+
+const DIFF_SHORT: Record<MissionDifficulty, string> = {
+  easy: '하',
+  medium: '중',
+  hard: '상',
 };
 
 export const AlarmsView: React.FC<AlarmsViewProps> = ({
@@ -73,7 +78,6 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   alarms,
   shifts,
   workplaces,
-  quizProgress,
   settings,
   onAddAlarm,
   onUpdateAlarm,
@@ -87,9 +91,11 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   const [autoStartDay, setAutoStartDay] = useState(true);
   const [sound, setSound] = useState<AlarmSound>('chime');
   const [snoozeMinutes, setSnoozeMinutes] = useState(5);
-  const [missionType, setMissionType] = useState<AlarmMissionType>('electrical_quiz');
+  const [missionType, setMissionType] = useState<AlarmMissionType>('triangle_count');
+  const [missionDifficulty, setMissionDifficulty] = useState<MissionDifficulty>('medium');
   const [missionCount, setMissionCount] = useState(1);
 
+  const [previewDiff, setPreviewDiff] = useState<MissionDifficulty>('medium');
   const [notifPermission, setNotifPermission] = useState<NotificationPermission>(
     typeof Notification !== 'undefined' ? Notification.permission : 'denied'
   );
@@ -116,9 +122,15 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   }, [nativeAndroid, refreshNativePerms]);
 
   const handleNative5SecTest = async () => {
-    await scheduleNativeTestAlarm(5, '⚡ 전기기사 실기 기상 알람 테스트', 'electrical_quiz', 1);
+    await scheduleNativeTestAlarm(
+      5,
+      `🔺 삼각형 세기 테스트 (${DIFF_SHORT[previewDiff]})`,
+      'triangle_count',
+      previewDiff,
+      1
+    );
     setTestCountdownMsg(
-      '5초 뒤 잠금화면 전기기사 실기 퀴즈 알람이 울립니다! 지금 무음으로 바꾸고 화면을 꺼보세요.'
+      `5초 뒤 잠금화면 삼각형 미션(난이도 ${DIFF_SHORT[previewDiff]})이 울립니다! 테스트이므로 실제 기상 시각은 바뀌지 않습니다.`
     );
     window.setTimeout(() => setTestCountdownMsg(null), 6500);
   };
@@ -153,6 +165,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       sound,
       snoozeMinutes,
       missionType,
+      missionDifficulty,
       missionCount: missionType === 'none' ? 1 : missionCount,
     });
     setShowModal(false);
@@ -171,7 +184,8 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       autoStartDay: true,
       sound: 'chime',
       snoozeMinutes: 5,
-      missionType: 'electrical_quiz',
+      missionType: 'triangle_count',
+      missionDifficulty: previewDiff,
       missionCount: 1,
       linkedShiftId,
     });
@@ -179,7 +193,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Header & Permission Banner */}
+      {/* Header */}
       <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/60 to-slate-900 border border-indigo-500/25 p-5 shadow-xl">
         <div className="flex items-center justify-between">
           <div>
@@ -199,36 +213,55 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
           </button>
         </div>
 
-        <div className="mt-3 flex items-center justify-between rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-200">
-          <span className="flex items-center gap-1.5">
-            <Zap className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-            전기기사 실기 Anki 퀴즈 (누적 정답 {quizProgress.solvedTotal}문제 · 연속 {quizProgress.correctStreak})
-          </span>
-          <button
-            onClick={() =>
-              onTriggerTestAlarm({
-                id: 'preview-quiz',
-                label: '전기기사 실기 모의 기상 미션',
-                time: formatTime(now),
-                repeatDays: [],
-                enabled: false,
-                autoStartDay: false,
-                sound: 'chime',
-                snoozeMinutes: 5,
-                missionType: 'electrical_quiz',
-                missionCount: 1,
-              })
-            }
-            className="shrink-0 rounded-lg bg-amber-500 px-2 py-1 text-[10px] font-bold text-slate-950"
-          >
-            미리 풀기
-          </button>
+        {/* Triangle Mission Quick Practice Bar (NEVER changes wake-up time!) */}
+        <div className="mt-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-amber-200 flex items-center gap-1">
+              <Triangle className="h-3.5 w-3.5 text-amber-400" /> 최대 삼각형 개수 세기 미션 체험
+            </span>
+            <span className="text-[10px] text-slate-400">테스트 시 기상 미반영</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {(['easy', 'medium', 'hard'] as MissionDifficulty[]).map((d) => (
+              <button
+                key={d}
+                onClick={() => setPreviewDiff(d)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border ${
+                  previewDiff === d
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-400'
+                }`}
+              >
+                난이도 {DIFF_SHORT[d]}
+              </button>
+            ))}
+            <button
+              onClick={() =>
+                onTriggerTestAlarm({
+                  id: 'preview-triangle',
+                  label: `삼각형 세기 체험 (${DIFF_SHORT[previewDiff]})`,
+                  time: formatTime(now),
+                  repeatDays: [],
+                  enabled: false,
+                  autoStartDay: false,
+                  sound: 'chime',
+                  snoozeMinutes: 5,
+                  missionType: 'triangle_count',
+                  missionDifficulty: previewDiff,
+                  missionCount: 1,
+                })
+              }
+              className="ml-auto rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950"
+            >
+              미리 풀기
+            </button>
+          </div>
         </div>
 
         {!nativeAndroid && typeof Notification !== 'undefined' && notifPermission !== 'granted' && (
           <button
             onClick={requestNotification}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 transition"
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 py-2 text-xs font-semibold text-amber-300"
           >
             <Bell className="h-3.5 w-3.5" /> 브라우저 알림 권한 허용하기
           </button>
@@ -246,7 +279,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
               onClick={handleNative5SecTest}
               className="rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/30"
             >
-              5초 뒤 퀴즈 테스트
+              5초 뒤 잠금 테스트
             </button>
           </div>
 
@@ -342,7 +375,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       {/* Quick 90-min Sleep Cycle Alarms */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
         <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5 mb-2.5">
-          <Moon className="h-3.5 w-3.5 text-purple-400" /> 지금 잔다면? 원클릭 수면 사이클 알람 (전기기사 미션)
+          <Moon className="h-3.5 w-3.5 text-purple-400" /> 지금 잔다면? 원클릭 수면 사이클 알람
         </p>
         <div className="grid grid-cols-4 gap-1.5">
           {cycleOptions.map((opt) => (
@@ -396,7 +429,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 font-semibold ${
-                        alarm.missionType === 'electrical_quiz'
+                        alarm.missionType === 'triangle_count'
                           ? 'bg-amber-500/20 text-amber-300'
                           : alarm.missionType === 'math'
                           ? 'bg-sky-500/20 text-sky-300'
@@ -404,7 +437,11 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                       }`}
                     >
                       {MISSION_LABELS[alarm.missionType]}
-                      {alarm.missionType !== 'none' ? ` (${alarm.missionCount}문제)` : ''}
+                      {alarm.missionType === 'triangle_count'
+                        ? ` [${DIFF_SHORT[alarm.missionDifficulty || 'medium']}·${alarm.missionCount}문제]`
+                        : alarm.missionType === 'math'
+                        ? ` (${alarm.missionCount}문제)`
+                        : ''}
                     </span>
                     {alarm.autoStartDay && (
                       <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
@@ -437,7 +474,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   onClick={() => onTriggerTestAlarm(alarm)}
                   className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-slate-700"
                 >
-                  <BellRing className="h-3 w-3" /> 알람 미션 테스트
+                  <BellRing className="h-3 w-3" /> 테스트 (기상 미반영)
                 </button>
                 <button
                   onClick={() => onDeleteAlarm(alarm.id)}
@@ -488,15 +525,15 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
               </div>
             </div>
 
-            {/* Wake-up Mission Selector */}
+            {/* Wake-up Mission Selector with Difficulty (하/중/상) */}
             <div className="rounded-2xl border border-amber-500/30 bg-slate-950/70 p-3 space-y-2.5">
               <p className="text-xs font-bold text-amber-300 flex items-center gap-1">
-                <Zap className="h-3.5 w-3.5" /> 기상 해제 미션 (확실히 깨기!)
+                <Triangle className="h-3.5 w-3.5" /> 기상 해제 미션 (4개 카드 선택)
               </p>
               <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                 {(
                   [
-                    { key: 'electrical_quiz', label: '⚡ 전기기사 실기' },
+                    { key: 'triangle_count', label: '🔺 삼각형 세기' },
                     { key: 'math', label: '🔢 빠른 암산' },
                     { key: 'none', label: '바로 끄기' },
                   ] as Array<{ key: AlarmMissionType; label: string }>
@@ -515,9 +552,38 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
                   </button>
                 ))}
               </div>
+
+              {missionType === 'triangle_count' && (
+                <div>
+                  <label className="text-[11px] text-slate-400">문제 난이도</label>
+                  <div className="mt-1 grid grid-cols-3 gap-1.5 text-xs">
+                    {(
+                      [
+                        { key: 'easy', label: '하 (5~10개)' },
+                        { key: 'medium', label: '중 (12~20개)' },
+                        { key: 'hard', label: '상 (27~44개)' },
+                      ] as Array<{ key: MissionDifficulty; label: string }>
+                    ).map((d) => (
+                      <button
+                        type="button"
+                        key={d.key}
+                        onClick={() => setMissionDifficulty(d.key)}
+                        className={`rounded-xl border py-1.5 font-bold ${
+                          missionDifficulty === d.key
+                            ? 'border-indigo-400 bg-indigo-600/30 text-white'
+                            : 'border-slate-800 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {missionType !== 'none' && (
                 <div className="flex items-center justify-between text-xs text-slate-300">
-                  <span>맞춰야 할 문제 수 (모름 시 새 문제 출제)</span>
+                  <span>맞춰야 할 문제 수</span>
                   <div className="flex gap-1">
                     {[1, 2, 3].map((n) => (
                       <button

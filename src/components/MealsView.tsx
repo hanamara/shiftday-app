@@ -24,7 +24,6 @@ import type {
   FoodItem,
   MealLog,
   MealSlot,
-  NutritionGoal,
   Recipe,
   RecipeIngredient,
   UserSettings,
@@ -43,6 +42,13 @@ import {
   analyzeNutritionFromProductName,
   compressImageToBase64,
 } from '../utils/aiNutrition';
+import {
+  isOfflineOcrAvailable,
+  parseKoreanNutritionLabel,
+  runOfflineKoreanOcr,
+  searchFirstPassByProductName,
+} from '../utils/nutritionParser';
+import { NutritionProfileEditor } from './NutritionProfileEditor';
 
 interface MealsViewProps {
   now: Date;
@@ -122,14 +128,17 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
   const [servings, setServings] = useState(1);
 
-  // AI Photo & Product Name Analyzer state
+  // 1st-pass Free OCR/DB + Optional 2nd-pass Gemini flash-lite state
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const [aiProductHint, setAiProductHint] = useState('');
   const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
+  const [lastPhotoPayload, setLastPhotoPayload] = useState<{ base64: string; mimeType: string } | null>(null);
+  const [firstPassCandidates, setFirstPassCandidates] = useState<FoodItem[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [hasFirstPassDone, setHasFirstPassDone] = useState(false);
 
   // Editable Form for AI / Custom Product
   const [cfName, setCfName] = useState('');
@@ -280,7 +289,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setModalOpen(false);
   };
 
-  const applyAiResultToForm = (food: Omit<FoodItem, 'id' | 'source'>, note: string) => {
+  const applyFoodToForm = (
+    food: Omit<FoodItem, 'id' | 'source'>,
+    source: FoodItem['source'],
+    note: string
+  ) => {
     setCfName(food.name);
     setCfBrand(food.brand ?? '');
     setCfServingSize(food.servingSize);
@@ -291,10 +304,13 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setCfFat(food.fat);
     setCfSugar(food.sugar ?? 0);
     setCfSodium(food.sodium ?? 0);
-    setCfSource('ai');
+    setCfSource(source);
     setAiNote(note);
   };
 
+  /**
+   * 1차 사진 분석: Gemini API 키를 쓰지 않고 Android 무료 오프라인 ML Kit 한국어 OCR + 정규식 파서로 먼저 처리!
+   */
   const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -302,25 +318,34 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
     setAiError(null);
     setAiNote(null);
+    setFirstPassCandidates([]);
     setAiLoading(true);
     try {
       const { base64, mimeType, previewUrl } = await compressImageToBase64(file);
       setAiPreviewUrl(previewUrl);
-      const res = await analyzeNutritionFromImage(
-        base64,
-        mimeType,
-        settings.geminiApiKey,
-        aiProductHint.trim() || undefined
-      );
-      applyAiResultToForm(res.food, res.note);
+      setLastPhotoPayload({ base64, mimeType });
+      setHasFirstPassDone(true);
+
+      if (isOfflineOcrAvailable()) {
+        const rawText = await runOfflineKoreanOcr(base64);
+        const parsed = parseKoreanNutritionLabel(rawText, aiProductHint.trim() || undefined);
+        applyFoodToForm(parsed.food, 'custom', parsed.summary);
+      } else {
+        setAiNote(
+          '웹 환경에서는 오프라인 OCR이 비활성화됩니다. 아래 폼에 직접 입력하거나 [Gemini flash-lite로 분석]을 눌러주세요.'
+        );
+      }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : '사진 분석 중 오류가 발생했습니다.');
+      setAiError(err instanceof Error ? err.message : '1차 사진 OCR 처리 중 오류가 발생했습니다.');
     } finally {
       setAiLoading(false);
     }
   };
 
-  const handleAnalyzeByProductName = async () => {
+  /**
+   * 1차 제품명 조회: Gemini 키 소모 0! 내장 DB + 식약처 API + OpenFoodFacts 무료 조회 먼저 실행
+   */
+  const handleFirstPassByProductName = async () => {
     if (!aiProductHint.trim()) {
       setAiError('제품명이나 음식 이름을 입력해 주세요.');
       return;
@@ -329,10 +354,52 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setAiNote(null);
     setAiLoading(true);
     try {
-      const res = await analyzeNutritionFromProductName(aiProductHint, settings.geminiApiKey);
-      applyAiResultToForm(res.food, res.note);
+      const res = await searchFirstPassByProductName(
+        aiProductHint,
+        customFoods,
+        settings.mfdsApiKey
+      );
+      setHasFirstPassDone(true);
+      setFirstPassCandidates(res.candidates);
+      if (res.best) {
+        applyFoodToForm(res.best, 'custom', res.summary);
+      } else {
+        setCfName(aiProductHint.trim());
+        setAiNote(res.summary);
+      }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : '제품명 분석에 실패했습니다.');
+      setAiError(err instanceof Error ? err.message : '1차 무료 DB 조회에 실패했습니다.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  /**
+   * 2차 선택 (마음에 안 들 때만 사용자가 직접 호출): 오직 Gemini flash-lite 모델만 사용!
+   */
+  const handleFallbackGeminiFlashLite = async () => {
+    setAiError(null);
+    setAiLoading(true);
+    try {
+      if (lastPhotoPayload) {
+        const res = await analyzeNutritionFromImage(
+          lastPhotoPayload.base64,
+          lastPhotoPayload.mimeType,
+          settings.geminiApiKey,
+          aiProductHint.trim() || cfName.trim() || undefined
+        );
+        applyFoodToForm(res.food, 'ai', `[Gemini flash-lite] ${res.note}`);
+      } else {
+        const targetName = aiProductHint.trim() || cfName.trim();
+        if (!targetName) {
+          setAiError('분석할 제품명을 입력하거나 사진을 먼저 찍어주세요.');
+          return;
+        }
+        const res = await analyzeNutritionFromProductName(targetName, settings.geminiApiKey);
+        applyFoodToForm(res.food, 'ai', `[Gemini flash-lite] ${res.note}`);
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Gemini flash-lite 분석 실패');
     } finally {
       setAiLoading(false);
     }
@@ -550,96 +617,15 @@ export const MealsView: React.FC<MealsViewProps> = ({
           </div>
 
           {showProfilePanel && (
-            <div className="mt-3 space-y-2.5 border-t border-slate-800 pt-3 text-xs">
-              <div className="grid grid-cols-4 gap-2">
-                <div>
-                  <label className="text-[10px] text-slate-400">성별</label>
-                  <select
-                    value={settings.profile.gender}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        profile: { ...settings.profile, gender: e.target.value as 'male' | 'female' },
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="male">남성</option>
-                    <option value="female">여성</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400">연령(세)</label>
-                  <input
-                    type="number"
-                    value={settings.profile.age}
-                    onChange={(e) =>
-                      onUpdateSettings({ profile: { ...settings.profile, age: Number(e.target.value) || 24 } })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400">키(cm)</label>
-                  <input
-                    type="number"
-                    value={settings.profile.heightCm}
-                    onChange={(e) =>
-                      onUpdateSettings({ profile: { ...settings.profile, heightCm: Number(e.target.value) || 175 } })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400">체중(kg)</label>
-                  <input
-                    type="number"
-                    value={settings.profile.weightKg}
-                    onChange={(e) =>
-                      onUpdateSettings({ profile: { ...settings.profile, weightKg: Number(e.target.value) || 70 } })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { key: 'lose', label: '체지방 감량' },
-                    { key: 'maintain', label: '체중 유지' },
-                    { key: 'gain', label: '근육 증량' },
-                  ] as Array<{ key: NutritionGoal; label: string }>
-                ).map((g) => (
-                  <button
-                    key={g.key}
-                    onClick={() =>
-                      onUpdateSettings({ profile: { ...settings.profile, goal: g.key } })
-                    }
-                    className={`rounded-xl border py-1.5 text-[11px] font-bold ${
-                      settings.profile.goal === g.key
-                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-400'
-                    }`}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] text-slate-300">
-                <span>
-                  BMR {nutritionRec.bmr} · 추천 <strong className="text-emerald-300">{nutritionRec.targetCalories} kcal</strong>
-                </span>
-                <button
-                  onClick={() => {
-                    onUpdateSettings({ dailyCalorieGoal: nutritionRec.targetCalories });
-                    setShowProfilePanel(false);
-                  }}
-                  className="rounded-lg bg-emerald-500 px-3 py-1 text-[11px] font-bold text-slate-950"
-                >
-                  맞춤 목표 적용
-                </button>
-              </div>
+            <div className="mt-3 border-t border-slate-800 pt-3">
+              <NutritionProfileEditor
+                profile={settings.profile}
+                onChangeProfile={(next) => onUpdateSettings({ profile: next })}
+                onApplyGoalCalories={(kcal) => {
+                  onUpdateSettings({ dailyCalorieGoal: kcal });
+                  setShowProfilePanel(false);
+                }}
+              />
             </div>
           )}
         </div>
@@ -970,9 +956,12 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 </>
               ) : searchMode === 'ai_photo' ? (
                 <div className="space-y-3">
-                  <div className="rounded-2xl border border-purple-500/30 bg-purple-950/25 p-3 space-y-2.5">
-                    <p className="text-xs font-bold text-purple-200 flex items-center gap-1.5">
-                      <Sparkles className="h-4 w-4 text-purple-400" /> 사진 촬영 또는 제품명으로 영양성분 자동 분석
+                  <div className="rounded-2xl border border-indigo-500/30 bg-indigo-950/25 p-3 space-y-2.5">
+                    <p className="text-xs font-bold text-indigo-200 flex items-center gap-1.5">
+                      <Camera className="h-4 w-4 text-indigo-400" /> 1차 무료 자동 스캔 (API 키 소모 0!)
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      먼저 무료 오프라인 OCR · 무료 DB로 추출합니다. 마음에 안 들 때만 아래에서 직접 수정하거나 Gemini flash-lite를 쓰세요.
                     </p>
 
                     <div className="flex gap-1.5">
@@ -986,10 +975,10 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       <button
                         type="button"
                         disabled={aiLoading}
-                        onClick={handleAnalyzeByProductName}
-                        className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-purple-600 px-3 py-2 text-xs font-bold text-white hover:bg-purple-500 disabled:opacity-50"
+                        onClick={handleFirstPassByProductName}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
                       >
-                        <Wand2 className="h-3.5 w-3.5" /> 제품명 조회
+                        <Search className="h-3.5 w-3.5" /> 1차 무료 찾기
                       </button>
                     </div>
 
@@ -1000,7 +989,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                         onClick={() => cameraInputRef.current?.click()}
                         className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
                       >
-                        <Camera className="h-4 w-4" /> 영양성분표 촬영
+                        <Camera className="h-4 w-4" /> 영양성분표 촬영 (무료 OCR)
                       </button>
                       <button
                         type="button"
@@ -1008,7 +997,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                         onClick={() => galleryInputRef.current?.click()}
                         className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
                       >
-                        <ImageIcon className="h-4 w-4" /> 앨범에서 선택
+                        <ImageIcon className="h-4 w-4" /> 앨범 선택 (무료 OCR)
                       </button>
                       <input
                         ref={cameraInputRef}
@@ -1028,8 +1017,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     </div>
 
                     {aiLoading && (
-                      <div className="flex items-center justify-center gap-2 py-2 text-xs text-purple-300">
-                        <Loader2 className="h-4 w-4 animate-spin" /> AI가 영양성분을 분석하고 있습니다...
+                      <div className="flex items-center justify-center gap-2 py-2 text-xs text-indigo-300">
+                        <Loader2 className="h-4 w-4 animate-spin" /> 영양성분을 추출하는 중...
                       </div>
                     )}
 
@@ -1037,8 +1026,28 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       <img
                         src={aiPreviewUrl}
                         alt="업로드된 식품 사진"
-                        className="mx-auto max-h-32 rounded-xl border border-slate-700 object-contain"
+                        className="mx-auto max-h-28 rounded-xl border border-slate-700 object-contain"
                       />
+                    )}
+
+                    {firstPassCandidates.length > 1 && (
+                      <div className="space-y-1">
+                        <p className="text-[10px] text-slate-400">1차 무료 DB 다른 후보 (탭하여 교체):</p>
+                        <div className="flex flex-wrap gap-1">
+                          {firstPassCandidates.slice(0, 5).map((cand) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              onClick={() =>
+                                applyFoodToForm(cand, 'custom', `"${cand.name}" 후보를 선택했습니다.`)
+                              }
+                              className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[10px] text-slate-200 hover:border-emerald-400"
+                            >
+                              {cand.name} ({cand.calories}kcal)
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
 
                     {aiError && (
@@ -1048,9 +1057,23 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     )}
 
                     {aiNote && (
-                      <p className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-[11px] text-emerald-300">
-                        ✨ {aiNote}
+                      <p className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-[11px] text-emerald-300 leading-relaxed">
+                        {aiNote}
                       </p>
+                    )}
+
+                    {/* Optional 2nd-pass Gemini flash-lite button ONLY when user wants AI re-check */}
+                    {(hasFirstPassDone || lastPhotoPayload || aiProductHint.trim().length > 0) && (
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={handleFallbackGeminiFlashLite}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-purple-500/40 bg-purple-600/20 py-2 text-[11px] font-bold text-purple-200 hover:bg-purple-600/35 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-purple-300" />
+                        <Wand2 className="h-3.5 w-3.5 text-purple-300" />
+                        결과가 마음에 안 드나요? Gemini flash-lite로 다시 분석
+                      </button>
                     )}
                   </div>
 

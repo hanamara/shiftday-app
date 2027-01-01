@@ -40,7 +40,7 @@ interface WorkViewProps {
   workplaces: Workplace[];
   recurringRules: RecurringShiftRule[];
   shifts: WorkShift[];
-  onAddWorkplace: (wp: Omit<Workplace, 'id'>) => void;
+  onAddWorkplace: (wp: Omit<Workplace, 'id'>) => Workplace;
   onUpdateWorkplace: (id: string, patch: Partial<Workplace>) => void;
   onDeleteWorkplace: (id: string) => void;
   onAddRecurringRule: (rule: Omit<RecurringShiftRule, 'id'>) => void;
@@ -79,26 +79,22 @@ export const WorkView: React.FC<WorkViewProps> = ({
   const [selectedDateKey, setSelectedDateKey] = useState<string>(toLocalDateKey(now));
   const [showTaxDetail, setShowTaxDetail] = useState(true);
 
-  const [showShiftModal, setShowShiftModal] = useState(false);
-  const [shiftMode, setShiftMode] = useState<'recurring' | 'single'>('recurring');
-
+  // Unified Workplace + Schedule Modal
   const [showWpModal, setShowWpModal] = useState(false);
   const [editingWpId, setEditingWpId] = useState<string | null>(null);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
 
-  // Shift & Recurring Form State
-  const [shiftWpId, setShiftWpId] = useState(workplaces[0]?.id ?? '');
-  const [shiftDate, setShiftDate] = useState(toLocalDateKey(now));
-  const [shiftStartTime, setShiftStartTime] = useState('22:00');
-  const [shiftEndTime, setShiftEndTime] = useState('06:00');
-  const [shiftBreak, setShiftBreak] = useState(60);
-  const [shiftStatus, setShiftStatus] = useState<ShiftStatus>('scheduled');
-  const [shiftMemo, setShiftMemo] = useState('');
-  const [ruleWeekdays, setRuleWeekdays] = useState<number[]>([1, 3, 5]);
-  const [ruleLabel, setRuleLabel] = useState('');
-  const [ruleFrom, setRuleFrom] = useState(toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1)));
-  const [ruleUntil, setRuleUntil] = useState('');
+  // Single Extra Shift (대타/단발성) Modal
+  const [showSingleModal, setShowSingleModal] = useState(false);
+  const [singleWpId, setSingleWpId] = useState(workplaces[0]?.id ?? '');
+  const [singleDate, setSingleDate] = useState(toLocalDateKey(now));
+  const [singleStartTime, setSingleStartTime] = useState('22:00');
+  const [singleEndTime, setSingleEndTime] = useState('06:00');
+  const [singleBreak, setSingleBreak] = useState(60);
+  const [singleStatus, setSingleStatus] = useState<ShiftStatus>('scheduled');
+  const [singleMemo, setSingleMemo] = useState('');
 
-  // Workplace Form State
+  // Unified Workplace + Recurring Rule Form State
   const [wpName, setWpName] = useState('');
   const [wpColor, setWpColor] = useState(PRESET_COLORS[0]);
   const [wpWage, setWpWage] = useState(10320);
@@ -112,6 +108,15 @@ export const WorkView: React.FC<WorkViewProps> = ({
   const [wpPrepMin, setWpPrepMin] = useState(50);
   const [wpDefaultBreak, setWpDefaultBreak] = useState(60);
   const [wpEndedAt, setWpEndedAt] = useState('');
+
+  // Integrated Schedule Mode inside Workplace Modal
+  const [scheduleType, setScheduleType] = useState<'recurring' | 'irregular'>('recurring');
+  const [ruleWeekdays, setRuleWeekdays] = useState<number[]>([1, 3, 5]);
+  const [ruleStartTime, setRuleStartTime] = useState('22:00');
+  const [ruleEndTime, setRuleEndTime] = useState('06:00');
+  const [ruleFrom, setRuleFrom] = useState(
+    toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), 1))
+  );
 
   const wpMap = useMemo(() => new Map(workplaces.map((w) => [w.id, w])), [workplaces]);
 
@@ -157,78 +162,13 @@ export const WorkView: React.FC<WorkViewProps> = ({
     setViewMonth(d.getMonth() + 1);
   };
 
-  const openNewShiftModal = (mode: 'recurring' | 'single' = 'recurring', dateKey?: string) => {
-    const firstWp = workplaces[0];
-    setShiftMode(mode);
-    setShiftWpId(firstWp?.id ?? '');
-    setShiftDate(dateKey || selectedDateKey);
-    setShiftStartTime('22:00');
-    setShiftEndTime('06:00');
-    setShiftBreak(firstWp?.defaultBreakMinutes ?? 60);
-    setShiftStatus('scheduled');
-    setShiftMemo('');
-    setRuleWeekdays([1, 3, 5]);
-    setRuleLabel('');
-    setRuleFrom(toLocalDateKey(new Date(viewYear, viewMonth - 1, 1)));
-    setRuleUntil('');
-    setShowShiftModal(true);
-  };
-
-  const isOvernightSelection = useMemo(() => {
-    const [sh, sm] = shiftStartTime.split(':').map(Number);
-    const [eh, em] = shiftEndTime.split(':').map(Number);
+  const isTimeOvernight = (startStr: string, endStr: string) => {
+    const [sh, sm] = startStr.split(':').map(Number);
+    const [eh, em] = endStr.split(':').map(Number);
     return eh * 60 + em <= sh * 60 + sm;
-  }, [shiftStartTime, shiftEndTime]);
-
-  const toggleRuleWeekday = (dayIdx: number) => {
-    setRuleWeekdays((prev) =>
-      prev.includes(dayIdx) ? prev.filter((d) => d !== dayIdx) : [...prev, dayIdx].sort()
-    );
   };
 
-  const handleSaveShiftOrRule = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!shiftWpId) return;
-
-    if (shiftMode === 'recurring') {
-      if (ruleWeekdays.length === 0) return;
-      onAddRecurringRule({
-        workplaceId: shiftWpId,
-        label:
-          ruleLabel.trim() ||
-          `${ruleWeekdays.map((d) => WEEKDAYS[d]).join('·')} ${shiftStartTime}~${shiftEndTime}`,
-        weekdays: ruleWeekdays,
-        startTime: shiftStartTime,
-        endTime: shiftEndTime,
-        breakMinutes: Math.max(0, Number(shiftBreak) || 0),
-        effectiveFrom: ruleFrom || toLocalDateKey(now),
-        effectiveUntil: ruleUntil.trim() || undefined,
-        active: true,
-      });
-      setShowShiftModal(false);
-      return;
-    }
-
-    if (!shiftDate) return;
-    const [y, m, d] = shiftDate.split('-').map(Number);
-    const [sh, sm] = shiftStartTime.split(':').map(Number);
-    const [eh, em] = shiftEndTime.split(':').map(Number);
-
-    const start = new Date(y, m - 1, d, sh, sm, 0, 0);
-    const end = new Date(y, m - 1, d + (isOvernightSelection ? 1 : 0), eh, em, 0, 0);
-
-    onAddShift({
-      workplaceId: shiftWpId,
-      startAt: start.toISOString(),
-      endAt: end.toISOString(),
-      breakMinutes: Math.max(0, Number(shiftBreak) || 0),
-      status: shiftStatus,
-      memo: shiftMemo.trim() || undefined,
-    });
-    setShowShiftModal(false);
-  };
-
-  const openWpModal = (wp?: Workplace) => {
+  const openUnifiedWpModal = (wp?: Workplace) => {
     if (wp) {
       setEditingWpId(wp.id);
       setWpName(wp.name);
@@ -244,8 +184,26 @@ export const WorkView: React.FC<WorkViewProps> = ({
       setWpPrepMin(wp.prepMinutes);
       setWpDefaultBreak(wp.defaultBreakMinutes);
       setWpEndedAt(wp.endedAt ?? '');
+
+      const linkedRule = recurringRules.find((r) => r.workplaceId === wp.id);
+      if (linkedRule) {
+        setEditingRuleId(linkedRule.id);
+        setScheduleType('recurring');
+        setRuleWeekdays(linkedRule.weekdays);
+        setRuleStartTime(linkedRule.startTime);
+        setRuleEndTime(linkedRule.endTime);
+        setRuleFrom(linkedRule.effectiveFrom);
+      } else {
+        setEditingRuleId(null);
+        setScheduleType('irregular');
+        setRuleWeekdays([1, 3, 5]);
+        setRuleStartTime('22:00');
+        setRuleEndTime('06:00');
+        setRuleFrom(toLocalDateKey(new Date(viewYear, viewMonth - 1, 1)));
+      }
     } else {
       setEditingWpId(null);
+      setEditingRuleId(null);
       setWpName('');
       setWpColor(PRESET_COLORS[workplaces.length % PRESET_COLORS.length]);
       setWpWage(10320);
@@ -259,6 +217,12 @@ export const WorkView: React.FC<WorkViewProps> = ({
       setWpPrepMin(50);
       setWpDefaultBreak(60);
       setWpEndedAt('');
+
+      setScheduleType('recurring');
+      setRuleWeekdays([1, 3, 5]);
+      setRuleStartTime('22:00');
+      setRuleEndTime('06:00');
+      setRuleFrom(toLocalDateKey(new Date(viewYear, viewMonth - 1, 1)));
     }
     setShowWpModal(true);
   };
@@ -273,10 +237,17 @@ export const WorkView: React.FC<WorkViewProps> = ({
     }
   };
 
-  const handleSaveWp = (e: React.FormEvent) => {
+  const toggleRuleWeekday = (dayIdx: number) => {
+    setRuleWeekdays((prev) =>
+      prev.includes(dayIdx) ? prev.filter((d) => d !== dayIdx) : [...prev, dayIdx].sort()
+    );
+  };
+
+  const handleSaveUnifiedWorkplace = (e: React.FormEvent) => {
     e.preventDefault();
     if (!wpName.trim()) return;
-    const payload: Omit<Workplace, 'id'> = {
+
+    const wpPayload: Omit<Workplace, 'id'> = {
       name: wpName.trim(),
       color: wpColor,
       hourlyWage: Math.max(0, Number(wpWage) || 0),
@@ -291,12 +262,73 @@ export const WorkView: React.FC<WorkViewProps> = ({
       defaultBreakMinutes: Math.max(0, Number(wpDefaultBreak) || 0),
       endedAt: wpEndedAt.trim() || undefined,
     };
+
+    let targetWpId = editingWpId;
     if (editingWpId) {
-      onUpdateWorkplace(editingWpId, payload);
+      onUpdateWorkplace(editingWpId, wpPayload);
     } else {
-      onAddWorkplace(payload);
+      const created = onAddWorkplace(wpPayload);
+      targetWpId = created.id;
     }
+
+    if (targetWpId) {
+      if (scheduleType === 'recurring' && ruleWeekdays.length > 0) {
+        const rulePayload: Omit<RecurringShiftRule, 'id'> = {
+          workplaceId: targetWpId,
+          label: `${ruleWeekdays.map((d) => WEEKDAYS[d]).join('·')} ${ruleStartTime}~${ruleEndTime}`,
+          weekdays: ruleWeekdays,
+          startTime: ruleStartTime,
+          endTime: ruleEndTime,
+          breakMinutes: Math.max(0, Number(wpDefaultBreak) || 0),
+          effectiveFrom: ruleFrom || toLocalDateKey(now),
+          effectiveUntil: wpEndedAt.trim() || undefined,
+          active: true,
+        };
+        if (editingRuleId) {
+          onUpdateRecurringRule(editingRuleId, rulePayload);
+        } else {
+          onAddRecurringRule(rulePayload);
+        }
+      } else if (scheduleType === 'irregular' && editingRuleId) {
+        onDeleteRecurringRule(editingRuleId);
+      }
+    }
+
     setShowWpModal(false);
+  };
+
+  const openSingleShiftModal = (dateKey?: string) => {
+    const firstWp = workplaces[0];
+    setSingleWpId(firstWp?.id ?? '');
+    setSingleDate(dateKey || selectedDateKey);
+    setSingleStartTime('22:00');
+    setSingleEndTime('06:00');
+    setSingleBreak(firstWp?.defaultBreakMinutes ?? 30);
+    setSingleStatus('scheduled');
+    setSingleMemo('');
+    setShowSingleModal(true);
+  };
+
+  const handleSaveSingleShift = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!singleWpId || !singleDate) return;
+    const [y, m, d] = singleDate.split('-').map(Number);
+    const [sh, sm] = singleStartTime.split(':').map(Number);
+    const [eh, em] = singleEndTime.split(':').map(Number);
+    const overnight = isTimeOvernight(singleStartTime, singleEndTime);
+
+    const start = new Date(y, m - 1, d, sh, sm, 0, 0);
+    const end = new Date(y, m - 1, d + (overnight ? 1 : 0), eh, em, 0, 0);
+
+    onAddShift({
+      workplaceId: singleWpId,
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      breakMinutes: Math.max(0, Number(singleBreak) || 0),
+      status: singleStatus,
+      memo: singleMemo.trim() || undefined,
+    });
+    setShowSingleModal(false);
   };
 
   const cycleShiftStatus = (shift: WorkShift) => {
@@ -364,7 +396,6 @@ export const WorkView: React.FC<WorkViewProps> = ({
           </div>
         </div>
 
-        {/* Earnings Breakdown */}
         <div className="mt-3 grid grid-cols-4 gap-1.5 text-center">
           <div className="rounded-xl bg-slate-950/50 py-2 px-1">
             <p className="text-[10px] text-slate-400">기본급</p>
@@ -392,7 +423,6 @@ export const WorkView: React.FC<WorkViewProps> = ({
           </div>
         </div>
 
-        {/* Detailed 2027 Tax & 4-Insurance Breakdown */}
         {payroll.projected.totalTax > 0 && (
           <div className="mt-3 rounded-2xl border border-rose-500/20 bg-slate-950/60 p-3">
             <button
@@ -441,100 +471,90 @@ export const WorkView: React.FC<WorkViewProps> = ({
             )}
           </div>
         )}
-
-        {/* Per-Workplace Breakdown */}
-        {payroll.byWorkplace.some((b) => b.shiftCount > 0) && (
-          <div className="mt-3 space-y-1.5 border-t border-slate-800 pt-3">
-            {payroll.byWorkplace
-              .filter((b) => b.shiftCount > 0)
-              .map((b) => (
-                <div key={b.workplace.id} className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 text-slate-300">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: b.workplace.color }} />
-                    {b.workplace.name} ({b.totalNetHours}h)
-                  </span>
-                  <span className="font-semibold text-white">{formatKRW(b.netPay)}</span>
-                </div>
-              ))}
-          </div>
-        )}
       </section>
 
-      {/* Recurring Fixed Schedule Rules */}
+      {/* UNIFIED: Workplaces + Integrated Recurring Schedule Rules */}
       <section className="rounded-2xl border border-indigo-500/30 bg-slate-900/80 p-4">
-        <div className="flex items-center justify-between mb-2.5">
+        <div className="flex items-center justify-between mb-3">
           <div>
             <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-              <Repeat className="h-4 w-4 text-indigo-400" /> 규칙적 고정 근무 ({recurringRules.length})
+              <Briefcase className="h-4 w-4 text-amber-400" /> 내 알바처 & 고정 근무 ({workplaces.length})
             </h3>
             <p className="text-[10px] text-slate-400">
-              퇴사/종료일을 넣기 전까지 매달 자동으로 월급과 일정에 반영됩니다.
+              알바처 등록 시 고정 근무·수당·보험을 한 번에 설정해 매달 자동 계산합니다.
             </p>
           </div>
           <button
-            onClick={() => openNewShiftModal('recurring')}
-            disabled={workplaces.length === 0}
-            className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+            onClick={() => openUnifiedWpModal()}
+            className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
           >
-            <Plus className="h-3.5 w-3.5" /> 근무 추가
+            <Plus className="h-3.5 w-3.5" /> 알바 추가
           </button>
         </div>
 
-        {recurringRules.length === 0 ? (
-          <p className="rounded-xl bg-slate-950/60 py-3 text-center text-xs text-slate-500">
-            등록된 고정 근무 규칙이 없습니다. [근무 추가]에서 규칙적/단발성을 선택해 등록하세요.
+        {workplaces.length === 0 ? (
+          <p className="rounded-xl bg-slate-950/60 py-5 text-center text-xs text-slate-400">
+            우측 상단 <strong>[+ 알바 추가]</strong>에서 알바처와 근무 규칙(규칙적/단발성)을 한 번에 등록해 보세요!
           </p>
         ) : (
-          <div className="space-y-2">
-            {recurringRules.map((rule) => {
-              const wp = wpMap.get(rule.workplaceId);
-              if (!wp) return null;
+          <div className="space-y-2.5">
+            {workplaces.map((wp) => {
+              const linkedRules = recurringRules.filter((r) => r.workplaceId === wp.id);
+              const wpSummary = payroll.byWorkplace.find((b) => b.workplace.id === wp.id);
+
               return (
                 <div
-                  key={rule.id}
-                  className={`rounded-xl border p-3 transition ${
-                    rule.active
-                      ? 'border-slate-800 bg-slate-950/70'
-                      : 'border-slate-800/60 bg-slate-950/30 opacity-60'
-                  }`}
+                  key={wp.id}
+                  className="rounded-xl border border-slate-800 bg-slate-950/65 p-3 space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: wp.color }} />
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="h-3 w-3 rounded-full" style={{ backgroundColor: wp.color }} />
                         <span className="text-xs font-bold text-white">{wp.name}</span>
-                        <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
-                          매주 {rule.weekdays.map((d) => WEEKDAYS[d]).join('·')}
+                        <span className="text-xs font-semibold text-indigo-300">
+                          시급 {formatKRW(wp.hourlyWage)}
+                        </span>
+                        {wp.endedAt && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                            퇴사 {wp.endedAt}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                          {wp.employeeScale === 'under5' ? '5인 미만' : '5인 이상'}
+                        </span>
+                        {wp.employeeScale !== 'under5' && wp.hasNightAllowance && (
+                          <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-purple-300">
+                            야간 1.5x
+                          </span>
+                        )}
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
+                          주휴수당
+                        </span>
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
+                          {wp.taxType === 'none'
+                            ? '미공제'
+                            : wp.taxType === 'freelancer_3_3'
+                            ? '3.3%'
+                            : '4대보험'}
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-slate-300">
-                        {rule.startTime} ~ {rule.endTime} (휴게 {rule.breakMinutes}분)
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-slate-400">
-                        시작 {rule.effectiveFrom} ·{' '}
-                        {rule.effectiveUntil
-                          ? `종료 ${rule.effectiveUntil}`
-                          : wp.endedAt
-                          ? `퇴사일 ${wp.endedAt}`
-                          : '재직 중 (매달 자동 적용)'}
-                      </p>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <button
-                        onClick={() => onUpdateRecurringRule(rule.id, { active: !rule.active })}
-                        className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
-                          rule.active
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
+                        onClick={() => openUnifiedWpModal(wp)}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title="알바처 및 근무 규칙 수정"
                       >
-                        {rule.active ? '적용중' : '중지됨'}
+                        <Edit2 className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => {
-                          if (window.confirm('이 고정 근무 규칙을 삭제할까요?')) {
-                            onDeleteRecurringRule(rule.id);
+                          if (window.confirm(`"${wp.name}" 알바처와 연결된 근무 기록을 모두 삭제할까요?`)) {
+                            onDeleteWorkplace(wp.id);
                           }
                         }}
                         className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
@@ -542,6 +562,45 @@ export const WorkView: React.FC<WorkViewProps> = ({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                  </div>
+
+                  {/* Integrated Schedule Summary Row */}
+                  <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-2 text-[11px]">
+                    {linkedRules.length > 0 ? (
+                      <div className="flex items-center gap-1.5 flex-wrap text-slate-200">
+                        <Repeat className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                        <span className="font-semibold text-indigo-200">
+                          매주 {linkedRules[0].weekdays.map((d) => WEEKDAYS[d]).join('·')}
+                        </span>
+                        <span className="text-slate-400">
+                          {linkedRules[0].startTime}~{linkedRules[0].endTime}
+                        </span>
+                        <button
+                          onClick={() =>
+                            onUpdateRecurringRule(linkedRules[0].id, {
+                              active: !linkedRules[0].active,
+                            })
+                          }
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            linkedRules[0].active
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {linkedRules[0].active ? '자동계산중' : '일시정지'}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-slate-400 flex items-center gap-1">
+                        <Wallet className="h-3.5 w-3.5 text-slate-500" /> 단발성/불규칙 근무 (캘린더 직접 입력)
+                      </span>
+                    )}
+
+                    {wpSummary && wpSummary.shiftCount > 0 && (
+                      <span className="font-bold text-emerald-300 shrink-0 ml-2">
+                        {formatKRW(wpSummary.netPay)}
+                      </span>
+                    )}
                   </div>
                 </div>
               );
@@ -557,11 +616,11 @@ export const WorkView: React.FC<WorkViewProps> = ({
             <CalendarIcon className="h-4 w-4 text-indigo-400" /> {viewMonth}월 근무 캘린더
           </h3>
           <button
-            onClick={() => openNewShiftModal('single', selectedDateKey)}
+            onClick={() => openSingleShiftModal(selectedDateKey)}
             disabled={workplaces.length === 0}
-            className="text-xs font-semibold text-indigo-400 hover:underline disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-slate-700 disabled:opacity-40"
           >
-            + 단발성 대타/추가
+            <Plus className="h-3.5 w-3.5" /> 대타·단발 근무
           </button>
         </div>
 
@@ -695,115 +754,33 @@ export const WorkView: React.FC<WorkViewProps> = ({
         </div>
       </section>
 
-      {/* Workplaces Management */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-            <Briefcase className="h-4 w-4 text-amber-400" /> 내 알바처 ({workplaces.length})
-          </h3>
-          <button
-            onClick={() => openWpModal()}
-            className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-          >
-            <Plus className="h-3.5 w-3.5" /> 알바처 추가
-          </button>
-        </div>
-
-        {workplaces.length === 0 ? (
-          <p className="rounded-xl bg-slate-950/60 py-4 text-center text-xs text-slate-400">
-            먼저 알바처(시급·5인 이상/미만·세금/보험)를 등록해 주세요.
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {workplaces.map((wp) => (
-              <div
-                key={wp.id}
-                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-3"
-              >
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="h-3 w-3 rounded-full" style={{ backgroundColor: wp.color }} />
-                    <span className="text-xs font-bold text-white">{wp.name}</span>
-                    <span className="text-xs font-semibold text-indigo-300">
-                      시급 {formatKRW(wp.hourlyWage)}
-                    </span>
-                    {wp.endedAt && (
-                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
-                        퇴사 {wp.endedAt}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
-                      {wp.employeeScale === 'under5' ? '5인 미만' : '5인 이상'}
-                    </span>
-                    {wp.employeeScale !== 'under5' && wp.hasNightAllowance && (
-                      <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-purple-300">
-                        야간 1.5x
-                      </span>
-                    )}
-                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
-                      주휴수당 자동
-                    </span>
-                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
-                      {wp.taxType === 'none'
-                        ? '미공제'
-                        : wp.taxType === 'freelancer_3_3'
-                        ? '3.3% 소득세'
-                        : '4대보험 (2027)'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => openWpModal(wp)}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  >
-                    <Edit2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`"${wp.name}" 알바처와 모든 근무/규칙을 삭제할까요?`)) {
-                        onDeleteWorkplace(wp.id);
-                      }
-                    }}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Modal: Add Shift (Step 1: Choose Recurring vs Single!) */}
-      {showShiftModal && (
+      {/* UNIFIED Modal: Add/Edit Workplace + Integrated Schedule Rules */}
+      {showWpModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <form
-            onSubmit={handleSaveShiftOrRule}
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-3.5"
+            onSubmit={handleSaveUnifiedWorkplace}
+            className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">알바 근무 추가</h3>
-              <button type="button" onClick={() => setShowShiftModal(false)} className="text-slate-400">
+              <h3 className="text-base font-bold text-white">
+                {editingWpId ? '알바처 · 근무 규칙 수정' : '새 알바 등록 (근무·수당·보험 통합)'}
+              </h3>
+              <button type="button" onClick={() => setShowWpModal(false)} className="text-slate-400">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            {/* Step 1: Recurring vs Single */}
-            <div>
-              <label className="text-xs font-semibold text-amber-300">1. 근무 형태를 먼저 선택하세요</label>
-              <div className="mt-1.5 grid grid-cols-2 gap-2">
+            {/* Step 1: Schedule Type First */}
+            <div className="rounded-2xl border border-indigo-500/30 bg-slate-950/70 p-3 space-y-2.5">
+              <p className="text-xs font-bold text-indigo-300">1. 근무 형태</p>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setShiftMode('recurring')}
-                  className={`rounded-2xl border p-3 text-left transition ${
-                    shiftMode === 'recurring'
+                  onClick={() => setScheduleType('recurring')}
+                  className={`rounded-xl border p-2.5 text-left transition ${
+                    scheduleType === 'recurring'
                       ? 'border-indigo-400 bg-indigo-600/25 text-white'
-                      : 'border-slate-800 bg-slate-950 text-slate-400'
+                      : 'border-slate-800 bg-slate-900 text-slate-400'
                   }`}
                 >
                   <p className="text-xs font-bold flex items-center gap-1">
@@ -813,223 +790,92 @@ export const WorkView: React.FC<WorkViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShiftMode('single')}
-                  className={`rounded-2xl border p-3 text-left transition ${
-                    shiftMode === 'single'
+                  onClick={() => setScheduleType('irregular')}
+                  className={`rounded-xl border p-2.5 text-left transition ${
+                    scheduleType === 'irregular'
                       ? 'border-indigo-400 bg-indigo-600/25 text-white'
-                      : 'border-slate-800 bg-slate-950 text-slate-400'
+                      : 'border-slate-800 bg-slate-900 text-slate-400'
                   }`}
                 >
                   <p className="text-xs font-bold flex items-center gap-1">
-                    <Wallet className="h-3.5 w-3.5" /> 단발성 (하루/대타)
+                    <Wallet className="h-3.5 w-3.5" /> 단발성 / 불규칙
                   </p>
-                  <p className="mt-0.5 text-[10px] opacity-80">특정 하루만 일회성 기록</p>
+                  <p className="mt-0.5 text-[10px] opacity-80">일할 날만 캘린더에 추가</p>
                 </button>
               </div>
-            </div>
 
-            <div>
-              <label className="text-xs text-slate-400">알바처</label>
-              <select
-                value={shiftWpId}
-                onChange={(e) => {
-                  setShiftWpId(e.target.value);
-                  const found = wpMap.get(e.target.value);
-                  if (found) setShiftBreak(found.defaultBreakMinutes);
-                }}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white"
-              >
-                {workplaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} ({formatKRW(w.hourlyWage)}/h · {w.employeeScale === 'under5' ? '5인 미만' : '5인 이상'})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {shiftMode === 'recurring' ? (
-              <>
-                <div>
-                  <label className="text-xs text-slate-400">매주 근무 요일 (복수 선택)</label>
-                  <div className="mt-1.5 grid grid-cols-7 gap-1">
-                    {WEEKDAYS.map((w, idx) => (
-                      <button
-                        type="button"
-                        key={w}
-                        onClick={() => toggleRuleWeekday(idx)}
-                        className={`rounded-xl py-2 text-xs font-bold border transition ${
-                          ruleWeekdays.includes(idx)
-                            ? 'border-indigo-400 bg-indigo-600 text-white'
-                            : 'border-slate-800 bg-slate-950 text-slate-400'
-                        }`}
-                      >
-                        {w}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
+              {scheduleType === 'recurring' && (
+                <div className="space-y-2.5 pt-1">
                   <div>
-                    <label className="text-xs text-slate-400">근무 시작일</label>
-                    <input
-                      type="date"
-                      value={ruleFrom}
-                      onChange={(e) => setRuleFrom(e.target.value)}
-                      required
-                      className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                    />
+                    <label className="text-[11px] text-slate-400">매주 근무 요일</label>
+                    <div className="mt-1 grid grid-cols-7 gap-1">
+                      {WEEKDAYS.map((w, idx) => (
+                        <button
+                          type="button"
+                          key={w}
+                          onClick={() => toggleRuleWeekday(idx)}
+                          className={`rounded-lg py-1.5 text-xs font-bold border transition ${
+                            ruleWeekdays.includes(idx)
+                              ? 'border-indigo-400 bg-indigo-600 text-white'
+                              : 'border-slate-800 bg-slate-900 text-slate-400'
+                          }`}
+                        >
+                          {w}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-xs text-slate-400">종료/퇴사일 (비우면 계속)</label>
-                    <input
-                      type="date"
-                      value={ruleUntil}
-                      onChange={(e) => setRuleUntil(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-                    />
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="text-[10px] text-slate-400">출근 시각</label>
+                      <input
+                        type="time"
+                        value={ruleStartTime}
+                        onChange={(e) => setRuleStartTime(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400">퇴근 시각</label>
+                      <input
+                        type="time"
+                        value={ruleEndTime}
+                        onChange={(e) => setRuleEndTime(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400">근무 시작일</label>
+                      <input
+                        type="date"
+                        value={ruleFrom}
+                        onChange={(e) => setRuleFrom(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-[10px] text-white"
+                      />
+                    </div>
                   </div>
-                </div>
-              </>
-            ) : (
-              <div>
-                <label className="text-xs text-slate-400">출근 날짜</label>
-                <input
-                  type="date"
-                  value={shiftDate}
-                  onChange={(e) => setShiftDate(e.target.value)}
-                  required
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white"
-                />
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-slate-400">출근 시각</label>
-                <input
-                  type="time"
-                  value={shiftStartTime}
-                  onChange={(e) => setShiftStartTime(e.target.value)}
-                  required
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-slate-400">퇴근 시각</label>
-                <input
-                  type="time"
-                  value={shiftEndTime}
-                  onChange={(e) => setShiftEndTime(e.target.value)}
-                  required
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-            </div>
-
-            {isOvernightSelection && (
-              <div className="rounded-xl bg-purple-500/15 border border-purple-500/30 px-3 py-2 text-xs text-purple-200 flex items-center gap-1.5">
-                <Moon className="h-3.5 w-3.5" /> 자정 넘김(익일 퇴근) 야간 근무로 자동 계산됩니다.
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-slate-400">무급 휴게시간 (분)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={10}
-                  value={shiftBreak}
-                  onChange={(e) => setShiftBreak(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              {shiftMode === 'recurring' ? (
-                <div>
-                  <label className="text-xs text-slate-400">규칙 이름 (선택)</label>
-                  <input
-                    type="text"
-                    value={ruleLabel}
-                    onChange={(e) => setRuleLabel(e.target.value)}
-                    placeholder="예: 야간 고정"
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="text-xs text-slate-400">근무 상태</label>
-                  <select
-                    value={shiftStatus}
-                    onChange={(e) => setShiftStatus(e.target.value as ShiftStatus)}
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="scheduled">예정</option>
-                    <option value="completed">완료</option>
-                    <option value="absent">결근</option>
-                  </select>
+                  {isTimeOvernight(ruleStartTime, ruleEndTime) && (
+                    <p className="text-[10px] text-purple-300 flex items-center gap-1">
+                      <Moon className="h-3 w-3" /> 자정 넘김(익일 퇴근) 야간 근무로 자동 처리됩니다.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
 
-            <button
-              type="submit"
-              className="w-full rounded-2xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-500 transition"
-            >
-              {shiftMode === 'recurring' ? '규칙적 근무 등록 (매달 자동 계산)' : '단발성 근무 저장'}
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: Add/Edit Workplace (5인 이상/미만, 야간수당, 주휴수당, 2027 4대보험/3.3%) */}
-      {showWpModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <form
-            onSubmit={handleSaveWp}
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">
-                {editingWpId ? '알바처 설정 수정' : '새 알바처 등록'}
-              </h3>
-              <button type="button" onClick={() => setShowWpModal(false)} className="text-slate-400">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-400">알바처 이름</label>
-              <input
-                type="text"
-                required
-                value={wpName}
-                onChange={(e) => setWpName(e.target.value)}
-                placeholder="예: CU 야간, 카페, 물류센터"
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-400">색상</label>
-              <div className="mt-1.5 flex gap-2">
-                {PRESET_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setWpColor(c)}
-                    className={`flex h-7 w-7 items-center justify-center rounded-full ${
-                      wpColor === c ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900' : ''
-                    }`}
-                    style={{ backgroundColor: c }}
-                  >
-                    {wpColor === c && <Check className="h-3.5 w-3.5 text-white" />}
-                  </button>
-                ))}
+            {/* Step 2: Workplace Basic Info */}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label className="text-xs text-slate-400">알바처 이름</label>
+                <input
+                  type="text"
+                  required
+                  value={wpName}
+                  onChange={(e) => setWpName(e.target.value)}
+                  placeholder="예: CU 야간, 카페"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
               </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-slate-400">시급 (원)</label>
                 <input
@@ -1038,49 +884,68 @@ export const WorkView: React.FC<WorkViewProps> = ({
                   step={10}
                   value={wpWage}
                   onChange={(e) => setWpWage(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-white"
                 />
               </div>
-              <div>
-                <label className="text-xs text-slate-400">급여일 (매월 N일)</label>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div className="flex gap-1.5">
+                {PRESET_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setWpColor(c)}
+                    className={`flex h-6 w-6 items-center justify-center rounded-full ${
+                      wpColor === c ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900' : ''
+                    }`}
+                    style={{ backgroundColor: c }}
+                  >
+                    {wpColor === c && <Check className="h-3 w-3 text-white" />}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                <span>월급날</span>
                 <input
                   type="number"
                   min={1}
                   max={31}
                   value={wpPayDay}
                   onChange={(e) => setWpPayDay(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="w-12 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-center text-xs text-white"
                 />
+                <span>일</span>
               </div>
             </div>
 
-            {/* Business Scale -> Night Allowance */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
-              <p className="text-xs font-bold text-amber-300">사업장 규모 · 수당 기준</p>
+            {/* Step 3: Business Scale & Allowances */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+              <p className="text-xs font-bold text-amber-300">2. 사업장 규모 · 수당</p>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => handleScaleChange('over5')}
-                  className={`rounded-xl border py-2 px-2 text-xs font-bold transition ${
+                  className={`rounded-xl border py-2 px-2 text-xs font-bold ${
                     wpScale === 'over5'
                       ? 'border-indigo-400 bg-indigo-600/25 text-white'
                       : 'border-slate-800 bg-slate-900 text-slate-400'
                   }`}
                 >
                   5인 이상 사업장
-                  <span className="block text-[10px] font-normal opacity-80">야간·연장 1.5배 대상</span>
+                  <span className="block text-[10px] font-normal opacity-80">야간·연장 1.5배</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleScaleChange('under5')}
-                  className={`rounded-xl border py-2 px-2 text-xs font-bold transition ${
+                  className={`rounded-xl border py-2 px-2 text-xs font-bold ${
                     wpScale === 'under5'
                       ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                       : 'border-slate-800 bg-slate-900 text-slate-400'
                   }`}
                 >
                   5인 미만 사업장
-                  <span className="block text-[10px] font-normal opacity-80">야간·연장 가산 없음</span>
+                  <span className="block text-[10px] font-normal opacity-80">야간 가산 없음</span>
                 </button>
               </div>
 
@@ -1118,9 +983,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
               </label>
             </div>
 
-            {/* Tax & 2027 4-Insurance Selection */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
-              <p className="text-xs font-bold text-rose-300">세금 및 4대보험 공제 방식</p>
+            {/* Step 4: Tax & 2027 4-Insurance */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+              <p className="text-xs font-bold text-rose-300">3. 세금 · 2027년 4대보험 공제</p>
               <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                 {[
                   { key: 'none' as TaxType, label: '미공제 (0%)' },
@@ -1131,7 +996,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                     type="button"
                     key={opt.key}
                     onClick={() => setWpTaxType(opt.key)}
-                    className={`rounded-xl border py-2 font-bold transition ${
+                    className={`rounded-xl border py-2 font-bold ${
                       wpTaxType === opt.key
                         ? 'border-rose-400 bg-rose-500/20 text-white'
                         : 'border-slate-800 bg-slate-900 text-slate-400'
@@ -1143,9 +1008,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
               </div>
 
               {wpTaxType === 'insurance_4' && (
-                <div className="space-y-1.5 pt-1 text-[11px] text-slate-300">
+                <div className="space-y-1 pt-1 text-[11px] text-slate-300">
                   <label className="flex items-center justify-between cursor-pointer">
-                    <span>국민연금 (2027 근로자 5.0%)</span>
+                    <span>국민연금 (5.0%)</span>
                     <input
                       type="checkbox"
                       checked={wpInsOpts.includeNationalPension}
@@ -1156,7 +1021,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between cursor-pointer">
-                    <span>건강보험 (3.595%) + 장기요양 (건보료의 13.9%)</span>
+                    <span>건강보험 (3.595%) + 장기요양 (13.9%)</span>
                     <input
                       type="checkbox"
                       checked={wpInsOpts.includeHealth}
@@ -1167,7 +1032,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between cursor-pointer">
-                    <span>고용보험 (2027 근로자 1.0%)</span>
+                    <span>고용보험 (1.0%)</span>
                     <input
                       type="checkbox"
                       checked={wpInsOpts.includeEmployment}
@@ -1178,7 +1043,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between cursor-pointer">
-                    <span>근로소득세 + 지방소득세 (월 106만↑ 간이세액)</span>
+                    <span>근로소득세 + 지방소득세 (월 106만↑)</span>
                     <input
                       type="checkbox"
                       checked={wpInsOpts.includeIncomeTax}
@@ -1194,7 +1059,18 @@ export const WorkView: React.FC<WorkViewProps> = ({
 
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="text-[11px] text-slate-400">준비+이동(분)</label>
+                <label className="text-[10px] text-slate-400">무급 휴게(분)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={wpDefaultBreak}
+                  onChange={(e) => setWpDefaultBreak(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-400">출근 준비(분)</label>
                 <input
                   type="number"
                   min={10}
@@ -1204,22 +1080,12 @@ export const WorkView: React.FC<WorkViewProps> = ({
                 />
               </div>
               <div>
-                <label className="text-[11px] text-slate-400">기본 휴게(분)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={wpDefaultBreak}
-                  onChange={(e) => setWpDefaultBreak(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] text-slate-400">퇴사/해고일</label>
+                <label className="text-[10px] text-slate-400">퇴사/해고일</label>
                 <input
                   type="date"
                   value={wpEndedAt}
                   onChange={(e) => setWpEndedAt(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-[11px] text-white"
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-1.5 py-2 text-[10px] text-white"
                 />
               </div>
             </div>
@@ -1228,7 +1094,121 @@ export const WorkView: React.FC<WorkViewProps> = ({
               type="submit"
               className="w-full rounded-2xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-500"
             >
-              {editingWpId ? '알바처 수정 저장' : '알바처 등록'}
+              {editingWpId ? '알바처 · 근무 규칙 저장' : '알바 등록 완료'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Single Extra Shift Modal (대타 / 단발 근무) */}
+      {showSingleModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSaveSingleShift}
+            className="w-full max-w-md rounded-3xl border border-slate-700 bg-slate-900 p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">단발성 근무 / 대타 추가</h3>
+              <button type="button" onClick={() => setShowSingleModal(false)} className="text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400">알바처</label>
+              <select
+                value={singleWpId}
+                onChange={(e) => {
+                  setSingleWpId(e.target.value);
+                  const found = wpMap.get(e.target.value);
+                  if (found) setSingleBreak(found.defaultBreakMinutes);
+                }}
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              >
+                {workplaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} ({formatKRW(w.hourlyWage)}/h)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400">출근 날짜</label>
+              <input
+                type="date"
+                value={singleDate}
+                onChange={(e) => setSingleDate(e.target.value)}
+                required
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400">출근 시각</label>
+                <input
+                  type="time"
+                  value={singleStartTime}
+                  onChange={(e) => setSingleStartTime(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400">퇴근 시각</label>
+                <input
+                  type="time"
+                  value={singleEndTime}
+                  onChange={(e) => setSingleEndTime(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400">무급 휴게(분)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={singleBreak}
+                  onChange={(e) => setSingleBreak(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400">상태</label>
+                <select
+                  value={singleStatus}
+                  onChange={(e) => setSingleStatus(e.target.value as ShiftStatus)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="scheduled">예정</option>
+                  <option value="completed">완료</option>
+                  <option value="absent">결근</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400">메모 (선택)</label>
+              <input
+                type="text"
+                value={singleMemo}
+                onChange={(e) => setSingleMemo(e.target.value)}
+                placeholder="예: 대타, 특근"
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full rounded-2xl bg-indigo-600 py-3 text-sm font-bold text-white hover:bg-indigo-500"
+            >
+              단발성 근무 저장
             </button>
           </form>
         </div>

@@ -42,6 +42,7 @@ export function App() {
   const [presetMealSlot, setPresetMealSlot] = useState<MealSlot | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
   const [ringingAlarm, setRingingAlarm] = useState<Alarm | null>(null);
+  const [ringingIsTest, setRingingIsTest] = useState(false);
   const [updateModalInfo, setUpdateModalInfo] = useState<UpdateCheckResult | null>(null);
 
   // Automatic update check on app launch (Android native)
@@ -127,6 +128,7 @@ export function App() {
         lastTriggeredKey: triggerKey,
         enabled: matched.repeatDays.length > 0 ? true : false,
       });
+      setRingingIsTest(false);
       setRingingAlarm(matched);
       alarmAudio.startLoop(matched.sound);
 
@@ -148,14 +150,16 @@ export function App() {
   };
 
   const triggerTestAlarm = (alarm: Alarm) => {
+    setRingingIsTest(true);
     setRingingAlarm(alarm);
     alarmAudio.startLoop(alarm.sound);
   };
 
   const handleDismissAndStartDay = () => {
     alarmAudio.stop();
-    const shouldStart = ringingAlarm?.autoStartDay !== false;
+    const shouldStart = !ringingIsTest && ringingAlarm?.autoStartDay !== false;
     setRingingAlarm(null);
+    setRingingIsTest(false);
     if (shouldStart) {
       store.startNewDay(new Date());
       setActiveTab('today');
@@ -163,7 +167,12 @@ export function App() {
   };
 
   const handleSnoozeAlarm = () => {
-    if (!ringingAlarm) return;
+    if (!ringingAlarm || ringingIsTest) {
+      alarmAudio.stop();
+      setRingingAlarm(null);
+      setRingingIsTest(false);
+      return;
+    }
     const snoozeTarget = addMinutes(new Date(), ringingAlarm.snoozeMinutes || 5);
     const hh = String(snoozeTarget.getHours()).padStart(2, '0');
     const mm = String(snoozeTarget.getMinutes()).padStart(2, '0');
@@ -177,15 +186,18 @@ export function App() {
       sound: ringingAlarm.sound,
       snoozeMinutes: ringingAlarm.snoozeMinutes,
       missionType: ringingAlarm.missionType,
+      missionDifficulty: ringingAlarm.missionDifficulty,
       missionCount: ringingAlarm.missionCount,
     });
     alarmAudio.stop();
     setRingingAlarm(null);
+    setRingingIsTest(false);
   };
 
   const handleDismissOnly = () => {
     alarmAudio.stop();
     setRingingAlarm(null);
+    setRingingIsTest(false);
   };
 
   const isSleeping = Boolean(activeCycle?.sleepStartAt && !activeCycle?.wokeNextAt);
@@ -303,7 +315,6 @@ export function App() {
               alarms={state.alarms}
               shifts={activeWindowShifts}
               workplaces={state.workplaces}
-              quizProgress={state.quizProgress}
               settings={state.settings}
               onAddAlarm={store.addAlarm}
               onUpdateAlarm={store.updateAlarm}
@@ -366,8 +377,7 @@ export function App() {
       {ringingAlarm && (
         <AlarmRingingModal
           alarm={ringingAlarm}
-          quizProgress={state.quizProgress}
-          onRecordQuizResult={store.recordQuizResult}
+          isTest={ringingIsTest}
           onDismissAndStartDay={handleDismissAndStartDay}
           onSnooze={handleSnoozeAlarm}
           onDismissOnly={handleDismissOnly}

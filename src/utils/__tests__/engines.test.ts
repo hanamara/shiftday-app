@@ -15,6 +15,8 @@ import {
   computeSleepCycleOptions,
 } from '../rhythm';
 import { DEFAULT_SETTINGS } from '../../store/useAppStore';
+import { generateTrianglePuzzle } from '../../data/trianglePuzzle';
+import { parseKoreanNutritionLabel } from '../nutritionParser';
 import type { DayCycle, RecurringShiftRule, WorkShift, Workplace } from '../../types';
 
 describe('Dynamic Day & Sleep Rhythm Engine', () => {
@@ -115,22 +117,67 @@ describe('Dynamic Day & Sleep Rhythm Engine', () => {
   it('computes personalized nutrition goals by gender, age, weight, and goal', () => {
     const lose = computeNutritionRecommendation({
       gender: 'male',
-      age: 24,
-      heightCm: 175,
-      weightKg: 75,
+      age: 27,
+      heightCm: 173,
+      weightKg: 89,
       activityFactor: 1.375,
       goal: 'lose',
     });
     const gain = computeNutritionRecommendation({
       gender: 'male',
-      age: 24,
-      heightCm: 175,
-      weightKg: 75,
+      age: 27,
+      heightCm: 173,
+      weightKg: 89,
       activityFactor: 1.375,
       goal: 'gain',
     });
+    expect(lose.bmr).toBe(1841);
     expect(lose.targetCalories).toBeLessThan(gain.targetCalories);
-    expect(lose.proteinG).toBe(Math.round(75 * 1.8));
+    expect(lose.calorieReason.length).toBeGreaterThan(20);
+    expect(lose.macroReason.length).toBeGreaterThan(20);
+    expect(lose.carbsPct + lose.proteinPct + lose.fatPct).toBe(100);
+  });
+});
+
+describe('Triangle Count Puzzle & Korean Nutrition Label Parser', () => {
+  it('generates mathematically valid triangle puzzles for easy/medium/hard with 4 distinct confusing cards', () => {
+    const easy = generateTrianglePuzzle('easy');
+    const medium = generateTrianglePuzzle('medium');
+    const hard = generateTrianglePuzzle('hard');
+
+    expect(easy.answer).toBeGreaterThanOrEqual(5);
+    expect(easy.answer).toBeLessThanOrEqual(10);
+    expect(medium.answer).toBeGreaterThanOrEqual(12);
+    expect(medium.answer).toBeLessThanOrEqual(22);
+    expect(hard.answer).toBeGreaterThanOrEqual(24);
+
+    for (const p of [easy, medium, hard]) {
+      expect(p.choices).toHaveLength(4);
+      expect(new Set(p.choices).size).toBe(4);
+      expect(p.choices).toContain(p.answer);
+    }
+  });
+
+  it('parses Korean nutrition label OCR text without calling any AI API', () => {
+    const sampleOcr = `영양정보
+총 내용량 120 g
+245 kcal
+나트륨 450mg 23%
+탄수화물 32g 10%
+당류 8g 8%
+지방 9g 17%
+포화지방 3.5g 23%
+단백질 11g 20%`;
+
+    const parsed = parseKoreanNutritionLabel(sampleOcr, '편의점 닭가슴살 김밥');
+    expect(parsed.matchedFields).toBe(6);
+    expect(parsed.food.servingSize).toBe(120);
+    expect(parsed.food.calories).toBe(245);
+    expect(parsed.food.carbs).toBe(32);
+    expect(parsed.food.sugar).toBe(8);
+    expect(parsed.food.fat).toBe(9);
+    expect(parsed.food.protein).toBe(11);
+    expect(parsed.food.sodium).toBe(450);
   });
 });
 

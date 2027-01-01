@@ -156,9 +156,10 @@ public class ShiftAlarmPlugin extends Plugin {
     @PluginMethod
     public void scheduleTestAlarm(PluginCall call) {
         int delaySeconds = call.getInt("delaySeconds", 5);
-        String label = call.getString("label", "전기기사 실기 기상 알람 테스트");
+        String label = call.getString("label", "삼각형 개수 세기 테스트");
         boolean forceVolume = call.getBoolean("forceVolume", true);
-        String missionType = call.getString("missionType", "electrical_quiz");
+        String missionType = call.getString("missionType", "triangle_count");
+        String missionDifficulty = call.getString("missionDifficulty", "medium");
         int missionCount = Math.max(1, call.getInt("missionCount", 1));
 
         long triggerMs = System.currentTimeMillis() + Math.max(2, delaySeconds) * 1000L;
@@ -172,11 +173,13 @@ public class ShiftAlarmPlugin extends Plugin {
             label,
             timeStr,
             5,
-            true,
+            false,
             forceVolume,
             false,
             missionType,
-            missionCount
+            missionDifficulty,
+            missionCount,
+            true
         );
         call.resolve();
     }

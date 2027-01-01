@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   BarChart3,
   Calculator,
   CheckCircle2,
@@ -16,12 +15,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { DayCycle, MealLog, NutritionGoal, UserSettings } from '../types';
-import {
-  computeNutritionRecommendation,
-  formatTime,
-  getActualSleepHours,
-} from '../utils/rhythm';
+import type { DayCycle, MealLog, UserSettings } from '../types';
+import { formatTime, getActualSleepHours } from '../utils/rhythm';
 import { searchMfdsFoods } from '../utils/foodApi';
 import { analyzeNutritionFromProductName } from '../utils/aiNutrition';
 import {
@@ -30,6 +25,7 @@ import {
   type AppVersionInfo,
   type UpdateCheckResult,
 } from '../utils/appUpdater';
+import { NutritionProfileEditor } from './NutritionProfileEditor';
 
 interface SettingsStatsViewProps {
   dayCycles: DayCycle[];
@@ -117,11 +113,6 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
     if (valid.length === 0) return null;
     return Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10;
   }, [recentCycles]);
-
-  const nutritionRec = useMemo(
-    () => computeNutritionRecommendation(settings.profile),
-    [settings.profile]
-  );
 
   const handleSaveAndTestMfds = async () => {
     onUpdateSettings({ mfdsApiKey: mfdsDraft.trim() });
@@ -261,10 +252,10 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
         {/* 1. Gemini API Key for Photo/Product AI */}
         <div className="space-y-2 rounded-xl bg-slate-950/60 border border-slate-800 p-3">
           <p className="text-xs font-bold text-purple-300 flex items-center gap-1">
-            <Sparkles className="h-3.5 w-3.5" /> 1. Google Gemini API 키 (사진 · 제품명 영양성분 분석)
+            <Sparkles className="h-3.5 w-3.5" /> 1. Google Gemini API 키 (2차 재분석 전용 · flash-lite만 사용)
           </p>
           <p className="text-[11px] text-slate-400">
-            Google AI Studio (<span className="text-purple-300">aistudio.google.com/apikey</span>)에서 무료 발급
+            1차는 무료 오프라인 OCR/DB가 처리하며, 마음에 안 들 때만 <strong className="text-purple-300">gemini-2.5-flash-lite</strong>를 호출합니다. (<span className="text-purple-300">aistudio.google.com/apikey</span>)
           </p>
           <div className="flex gap-2">
             <input
@@ -336,100 +327,14 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
         <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
           <Calculator className="h-4 w-4 text-emerald-400" /> 내 신체정보 & 맞춤 영양성분 추천
         </h3>
-
-        <div className="grid grid-cols-4 gap-2 text-xs">
-          <div>
-            <label className="text-[10px] text-slate-400">성별</label>
-            <select
-              value={settings.profile.gender}
-              onChange={(e) =>
-                onUpdateSettings({
-                  profile: { ...settings.profile, gender: e.target.value as 'male' | 'female' },
-                })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            >
-              <option value="male">남성</option>
-              <option value="female">여성</option>
-            </select>
-          </div>
-          <div>
-            <label className="text-[10px] text-slate-400">나이</label>
-            <input
-              type="number"
-              value={settings.profile.age}
-              onChange={(e) =>
-                onUpdateSettings({ profile: { ...settings.profile, age: Number(e.target.value) || 24 } })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            />
-          </div>
-          <div>
-            <label className="text-[10px] text-slate-400">키(cm)</label>
-            <input
-              type="number"
-              value={settings.profile.heightCm}
-              onChange={(e) =>
-                onUpdateSettings({ profile: { ...settings.profile, heightCm: Number(e.target.value) || 175 } })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            />
-          </div>
-          <div>
-            <label className="text-[10px] text-slate-400">체중(kg)</label>
-            <input
-              type="number"
-              value={settings.profile.weightKg}
-              onChange={(e) =>
-                onUpdateSettings({ profile: { ...settings.profile, weightKg: Number(e.target.value) || 70 } })
-              }
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3 gap-1.5">
-          {(
-            [
-              { key: 'lose', label: '체지방 감량' },
-              { key: 'maintain', label: '체중 유지' },
-              { key: 'gain', label: '근육 증량' },
-            ] as Array<{ key: NutritionGoal; label: string }>
-          ).map((g) => (
-            <button
-              key={g.key}
-              onClick={() => onUpdateSettings({ profile: { ...settings.profile, goal: g.key } })}
-              className={`rounded-xl border py-2 text-xs font-bold ${
-                settings.profile.goal === g.key
-                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                  : 'border-slate-800 bg-slate-950 text-slate-400'
-              }`}
-            >
-              {g.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="rounded-xl bg-slate-950/70 p-3 border border-slate-800 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-300 flex items-center gap-1.5">
-              <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              추천 목표: <strong className="text-emerald-300">{nutritionRec.targetCalories} kcal</strong>
-            </span>
-            <button
-              onClick={() => {
-                onUpdateSettings({ dailyCalorieGoal: nutritionRec.targetCalories });
-                showNotice(`맞춤 목표 ${nutritionRec.targetCalories} kcal가 적용되었습니다.`);
-              }}
-              className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
-            >
-              목표 적용
-            </button>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            탄수화물 {nutritionRec.carbsG}g · 단백질 {nutritionRec.proteinG}g · 지방 {nutritionRec.fatG}g · 당류 ≤{nutritionRec.sugarLimitG}g
-          </p>
-        </div>
+        <NutritionProfileEditor
+          profile={settings.profile}
+          onChangeProfile={(next) => onUpdateSettings({ profile: next })}
+          onApplyGoalCalories={(kcal) => {
+            onUpdateSettings({ dailyCalorieGoal: kcal });
+            showNotice(`맞춤 목표 ${kcal} kcal가 적용되었습니다.`);
+          }}
+        />
       </section>
 
       {/* Rhythm & Meal Offset Settings */}

@@ -5,7 +5,8 @@ export interface AiNutritionResult {
   note: string;
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+// 사용자의 flash 할당량을 보존하기 위해 오직 flash-lite 모델만 사용합니다!
+const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.0-flash-lite'];
 
 /**
  * 스마트폰 고화질 사진을 Canvas로 리사이즈(최대 1024px JPEG)하여 빠른 AI 전송용 Base64 생성

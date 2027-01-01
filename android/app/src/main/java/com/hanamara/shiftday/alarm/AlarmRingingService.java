@@ -51,7 +51,9 @@ public class AlarmRingingService extends Service {
     private String currentTimeStr = "";
     private int currentSnoozeMin = 5;
     private String currentMissionType = "none";
+    private String currentMissionDifficulty = "medium";
     private int currentMissionCount = 1;
+    private boolean currentIsTest = false;
 
     @Nullable
     @Override
@@ -68,7 +70,9 @@ public class AlarmRingingService extends Service {
 
         String action = intent.getAction();
         if (ACTION_DISMISS_AND_WAKE.equals(action)) {
-            AlarmScheduler.savePendingWakeUp(this, System.currentTimeMillis(), currentAlarmId);
+            if (!currentIsTest) {
+                AlarmScheduler.savePendingWakeUp(this, System.currentTimeMillis(), currentAlarmId);
+            }
             stopAlarmPlayback();
             openMainApp();
             stopSelf();
@@ -92,7 +96,9 @@ public class AlarmRingingService extends Service {
                 true,
                 false,
                 currentMissionType,
-                currentMissionCount
+                currentMissionDifficulty,
+                currentMissionCount,
+                currentIsTest
             );
             stopAlarmPlayback();
             stopSelf();
@@ -117,7 +123,10 @@ public class AlarmRingingService extends Service {
         currentSnoozeMin = intent.getIntExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, 5);
         currentMissionType = intent.getStringExtra(AlarmScheduler.EXTRA_MISSION_TYPE);
         if (currentMissionType == null) currentMissionType = "none";
+        currentMissionDifficulty = intent.getStringExtra(AlarmScheduler.EXTRA_MISSION_DIFFICULTY);
+        if (currentMissionDifficulty == null) currentMissionDifficulty = "medium";
         currentMissionCount = Math.max(1, intent.getIntExtra(AlarmScheduler.EXTRA_MISSION_COUNT, 1));
+        currentIsTest = intent.getBooleanExtra(AlarmScheduler.EXTRA_IS_TEST, false);
         boolean forceVolume = intent.getBooleanExtra(AlarmScheduler.EXTRA_FORCE_VOLUME, true);
 
         createNotificationChannel();
@@ -170,7 +179,9 @@ public class AlarmRingingService extends Service {
         i.putExtra(AlarmScheduler.EXTRA_ALARM_TIME, currentTimeStr);
         i.putExtra(AlarmScheduler.EXTRA_SNOOZE_MINUTES, currentSnoozeMin);
         i.putExtra(AlarmScheduler.EXTRA_MISSION_TYPE, currentMissionType);
+        i.putExtra(AlarmScheduler.EXTRA_MISSION_DIFFICULTY, currentMissionDifficulty);
         i.putExtra(AlarmScheduler.EXTRA_MISSION_COUNT, currentMissionCount);
+        i.putExtra(AlarmScheduler.EXTRA_IS_TEST, currentIsTest);
         return i;
     }
 
@@ -208,7 +219,7 @@ public class AlarmRingingService extends Service {
             .setContentTitle("⏰ " + currentLabel)
             .setContentText(
                 hasMission
-                    ? currentTimeStr + " · 탭하여 전기기사 실기 기상 미션을 풀고 알람을 끄세요!"
+                    ? currentTimeStr + " · 탭하여 삼각형 세기 미션을 풀고 알람을 끄세요!"
                     : currentTimeStr + " · 탭하여 알람을 끄고 오늘 하루(T₀)를 시작하세요"
             )
             .setPriority(NotificationCompat.PRIORITY_MAX)

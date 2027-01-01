@@ -1,158 +1,193 @@
-import React, { useMemo, useState } from 'react';
-import { BellRing, HelpCircle, Sun, TimerReset, X, Zap } from 'lucide-react';
-import type { Alarm, QuizProgress } from '../types';
-import { pickWeightedQuestion, type ElectricalQuestion } from '../data/electricalQuiz';
+import React, { useState } from 'react';
+import { BellRing, HelpCircle, Sun, TimerReset, Triangle, X } from 'lucide-react';
+import type { Alarm } from '../types';
+import {
+  DIFFICULTY_LABEL,
+  generateTrianglePuzzle,
+  type TrianglePuzzle,
+} from '../data/trianglePuzzle';
+import { TrianglePuzzleSvg } from './TrianglePuzzleSvg';
 
 interface AlarmRingingModalProps {
   alarm: Alarm;
-  quizProgress: QuizProgress;
-  onRecordQuizResult: (questionId: string, correct: boolean) => void;
+  isTest?: boolean;
   onDismissAndStartDay: () => void;
   onSnooze: () => void;
   onDismissOnly: () => void;
 }
 
-function generateMathQuestion(): ElectricalQuestion {
-  const a = 12 + Math.floor(Math.random() * 38);
-  const b = 7 + Math.floor(Math.random() * 29);
+interface MathPuzzle {
+  question: string;
+  answer: number;
+  choices: [number, number, number, number];
+}
+
+function generateMathPuzzle(): MathPuzzle {
+  const a = 13 + Math.floor(Math.random() * 35);
+  const b = 8 + Math.floor(Math.random() * 28);
   const mult = Math.random() > 0.5 && a < 20 && b < 13;
-  const ans = mult ? a * b : a + b;
-  const qText = mult ? `${a} × ${b} = ?` : `${a} + ${b} = ?`;
-  const correctIdx = Math.floor(Math.random() * 4) as 0 | 1 | 2 | 3;
-  const offsets = [-10, -3, 3, 10, -2, 2, 7];
-  const choices = [0, 1, 2, 3].map((i) => {
-    if (i === correctIdx) return String(ans);
-    const wrong = ans + offsets[i];
-    return String(wrong > 0 && wrong !== ans ? wrong : ans + i + 4);
-  }) as [string, string, string, string];
-  return {
-    id: `math-${a}-${b}-${Date.now()}`,
-    category: '빠른 암산',
-    question: qText,
-    choices,
-    answerIndex: correctIdx,
-    explanation: qText.replace('?', String(ans)),
-  };
+  const answer = mult ? a * b : a + b;
+  const question = mult ? `${a} × ${b} = ?` : `${a} + ${b} = ?`;
+  const offs = [-4, -2, -1, 1, 2, 3, 5];
+  const wrongs: number[] = [];
+  for (const d of offs) {
+    const v = answer + d;
+    if (v > 0 && v !== answer && !wrongs.includes(v)) wrongs.push(v);
+    if (wrongs.length === 3) break;
+  }
+  const choices = [answer, ...wrongs].sort(() => Math.random() - 0.5) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  return { question, answer, choices };
 }
 
 export const AlarmRingingModal: React.FC<AlarmRingingModalProps> = ({
   alarm,
-  quizProgress,
-  onRecordQuizResult,
+  isTest = false,
   onDismissAndStartDay,
   onSnooze,
   onDismissOnly,
 }) => {
-  const hasMission = alarm.missionType === 'electrical_quiz' || alarm.missionType === 'math';
+  const isTriangle = alarm.missionType === 'triangle_count';
+  const isMath = alarm.missionType === 'math';
   const targetCount = Math.max(1, alarm.missionCount || 1);
+  const difficulty = alarm.missionDifficulty || 'medium';
 
   const [solvedCount, setSolvedCount] = useState(0);
   const [seenIds, setSeenIds] = useState<string[]>([]);
-  const [wrongIdx, setWrongIdx] = useState<number | null>(null);
+  const [wrongChoice, setWrongChoice] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [question, setQuestion] = useState<ElectricalQuestion>(() =>
-    alarm.missionType === 'math'
-      ? generateMathQuestion()
-      : pickWeightedQuestion(quizProgress.missedCounts, [])
+  const [triPuzzle, setTriPuzzle] = useState<TrianglePuzzle>(() =>
+    generateTrianglePuzzle(difficulty, [])
   );
+  const [mathPuzzle, setMathPuzzle] = useState<MathPuzzle>(() => generateMathPuzzle());
 
-  const nextQuestion = (prevId: string, feedbackText: string | null) => {
-    const nextSeen = [...seenIds, prevId];
-    setSeenIds(nextSeen);
-    setWrongIdx(null);
-    setNotice(feedbackText);
-    setQuestion(
-      alarm.missionType === 'math'
-        ? generateMathQuestion()
-        : pickWeightedQuestion(quizProgress.missedCounts, nextSeen)
-    );
+  const completeMission = () => {
+    if (isTest) {
+      onDismissOnly();
+    } else {
+      onDismissAndStartDay();
+    }
   };
 
-  const handleSelectChoice = (idx: number) => {
-    if (idx === question.answerIndex) {
-      if (alarm.missionType === 'electrical_quiz') {
-        onRecordQuizResult(question.id, true);
-      }
+  const handleSelectNumber = (picked: number) => {
+    const correctAns = isTriangle ? triPuzzle.answer : mathPuzzle.answer;
+    if (picked === correctAns) {
       const nextSolved = solvedCount + 1;
       if (nextSolved >= targetCount) {
-        onDismissAndStartDay();
+        completeMission();
       } else {
         setSolvedCount(nextSolved);
-        nextQuestion(question.id, `✅ 정답! ${question.explanation}`);
+        setWrongChoice(null);
+        setNotice(`✅ 정답 (${correctAns}개)! 다음 문제를 풀어주세요.`);
+        if (isTriangle) {
+          const nextSeen = [...seenIds, triPuzzle.id];
+          setSeenIds(nextSeen);
+          setTriPuzzle(generateTrianglePuzzle(difficulty, nextSeen));
+        } else {
+          setMathPuzzle(generateMathPuzzle());
+        }
       }
     } else {
-      if (alarm.missionType === 'electrical_quiz') {
-        onRecordQuizResult(question.id, false);
-      }
-      setWrongIdx(idx);
-      setNotice('❌ 오답입니다! 다시 선택하거나 [모름 · 다른 문제]를 누르세요.');
+      setWrongChoice(picked);
+      setNotice('❌ 오답입니다! 다시 세어보거나 [모름 · 다른 도형]을 눌러주세요.');
     }
   };
 
   const handleSkipUnknown = () => {
-    if (alarm.missionType === 'electrical_quiz') {
-      onRecordQuizResult(question.id, false);
+    setWrongChoice(null);
+    if (isTriangle) {
+      setNotice(`💡 직전 도형의 최대 삼각형은 총 ${triPuzzle.answer}개였습니다! 새 도형에 도전하세요.`);
+      const nextSeen = [...seenIds, triPuzzle.id];
+      setSeenIds(nextSeen);
+      setTriPuzzle(generateTrianglePuzzle(difficulty, nextSeen));
+    } else {
+      setNotice(`💡 직전 정답은 ${mathPuzzle.answer}였습니다! 새 문제에 도전하세요.`);
+      setMathPuzzle(generateMathPuzzle());
     }
-    const ansText = question.choices[question.answerIndex];
-    nextQuestion(
-      question.id,
-      `💡 직전 정답: ${ansText} — ${question.explanation} (복습 가중치 저장됨)`
-    );
   };
 
-  const prefixes = useMemo(() => ['①', '②', '③', '④'], []);
-
-  if (hasMission) {
+  if (isTriangle || isMath) {
+    const choices = isTriangle ? triPuzzle.choices : mathPuzzle.choices;
     return (
       <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-md overflow-y-auto">
-        <div className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-gradient-to-b from-indigo-950 via-slate-900 to-slate-950 p-5 shadow-2xl space-y-4">
+        <div className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-gradient-to-b from-indigo-950 via-slate-900 to-slate-950 p-5 shadow-2xl space-y-3.5">
           <div className="text-center">
             <p className="text-xs font-bold text-amber-300 flex items-center justify-center gap-1">
-              <Zap className="h-4 w-4" /> {alarm.time} · {alarm.label}
+              <Triangle className="h-4 w-4" /> {alarm.time} · {alarm.label}
+              {isTest && (
+                <span className="ml-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
+                  테스트 (기상 미반영)
+                </span>
+              )}
             </p>
             <h2 className="mt-1 text-lg font-extrabold text-white">
-              {alarm.missionType === 'math' ? '🔢 암산 기상 미션' : '⚡ 전기기사 실기 미션'} ({solvedCount} / {targetCount})
+              {isTriangle
+                ? `🔺 최대 삼각형 개수 세기 (${solvedCount} / ${targetCount})`
+                : `🔢 암산 미션 (${solvedCount} / ${targetCount})`}
             </h2>
-            <p className="text-[11px] text-slate-400">정답을 맞출 때까지 알람이 계속 울립니다!</p>
+            {isTriangle && (
+              <p className="text-[11px] text-slate-400">
+                난이도: {DIFFICULTY_LABEL[difficulty]} · 아래 도형에서 찾을 수 있는 삼각형의 총 개수는?
+              </p>
+            )}
           </div>
 
           {notice && (
-            <div className="rounded-2xl border border-indigo-500/40 bg-indigo-950/70 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed">
+            <div className="rounded-2xl border border-indigo-500/40 bg-indigo-950/70 px-3.5 py-2 text-xs text-amber-200 leading-relaxed">
               {notice}
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-700 bg-slate-950/80 p-4">
-            <span className="inline-block rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-[10px] font-bold text-indigo-300">
-              {question.category}
-            </span>
-            <p className="mt-2 text-sm font-bold text-white leading-relaxed">{question.question}</p>
-          </div>
+          {isTriangle ? (
+            <div className="rounded-2xl border border-slate-700 bg-slate-950/80 p-3 text-center">
+              <TrianglePuzzleSvg segments={triPuzzle.segments} />
+              <p className="mt-1.5 text-[11px] text-slate-400">{triPuzzle.title}</p>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-700 bg-slate-950/80 p-6 text-center">
+              <p className="text-3xl font-extrabold font-mono text-amber-300">{mathPuzzle.question}</p>
+            </div>
+          )}
 
-          <div className="space-y-2">
-            {question.choices.map((choice, idx) => (
+          {/* 2x2 Card Choices */}
+          <div className="grid grid-cols-2 gap-2.5">
+            {choices.map((num, idx) => (
               <button
-                key={`${question.id}-${idx}`}
-                onClick={() => handleSelectChoice(idx)}
-                className={`w-full rounded-2xl border px-4 py-3 text-left text-xs font-semibold transition ${
-                  wrongIdx === idx
-                    ? 'border-rose-500 bg-rose-950/60 text-rose-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-100 hover:border-indigo-400 hover:bg-slate-800'
+                key={`${idx}-${num}`}
+                onClick={() => handleSelectNumber(num)}
+                className={`rounded-2xl border py-4 text-center transition active:scale-[0.98] ${
+                  wrongChoice === num
+                    ? 'border-rose-500 bg-rose-950/70 text-rose-200'
+                    : 'border-slate-700 bg-slate-900 text-white hover:border-amber-400 hover:bg-slate-800'
                 }`}
               >
-                <span className="mr-2 font-bold text-indigo-300">{prefixes[idx]}</span>
-                {choice}
+                <span className="text-2xl font-extrabold font-mono">{num}</span>
+                <span className="ml-1 text-xs text-slate-400">{isTriangle ? '개' : ''}</span>
               </button>
             ))}
           </div>
 
-          <button
-            onClick={handleSkipUnknown}
-            className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-amber-500/30 bg-slate-800/90 py-3 text-xs font-bold text-amber-300 hover:bg-slate-700 transition"
-          >
-            <HelpCircle className="h-4 w-4" /> 모름 · 정답 확인하고 다른 문제 풀기
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={handleSkipUnknown}
+              className="flex-1 flex items-center justify-center gap-1.5 rounded-2xl border border-amber-500/30 bg-slate-800/90 py-3 text-xs font-bold text-amber-300 hover:bg-slate-700"
+            >
+              <HelpCircle className="h-4 w-4" /> 모름 · 정답 보고 다른 도형
+            </button>
+            {isTest && (
+              <button
+                onClick={onDismissOnly}
+                className="rounded-2xl border border-slate-700 px-3.5 py-3 text-xs text-slate-400 hover:text-white"
+              >
+                닫기
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -166,31 +201,35 @@ export const AlarmRingingModal: React.FC<AlarmRingingModalProps> = ({
         </div>
 
         <p className="mt-4 text-xs font-semibold uppercase tracking-widest text-amber-300">
-          ALARM RINGING
+          {isTest ? 'TEST ALARM (기상 미반영)' : 'ALARM RINGING'}
         </p>
         <p className="mt-1 text-5xl font-extrabold font-mono text-white">{alarm.time}</p>
         <p className="mt-2 text-base font-bold text-slate-200">{alarm.label}</p>
 
         <div className="mt-6 space-y-2.5">
-          <button
-            onClick={onDismissAndStartDay}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-4 text-sm font-extrabold text-slate-950 shadow-lg hover:brightness-110 transition"
-          >
-            <Sun className="h-5 w-5" /> 알람 끄고 오늘 하루(T₀) 시작!
-          </button>
+          {!isTest && (
+            <button
+              onClick={onDismissAndStartDay}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-4 text-sm font-extrabold text-slate-950 shadow-lg hover:brightness-110 transition"
+            >
+              <Sun className="h-5 w-5" /> 알람 끄고 오늘 하루(T₀) 시작!
+            </button>
+          )}
 
-          <button
-            onClick={onSnooze}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-400/40 bg-indigo-500/20 py-3 text-sm font-bold text-indigo-200 hover:bg-indigo-500/30 transition"
-          >
-            <TimerReset className="h-4 w-4" /> {alarm.snoozeMinutes}분 뒤 다시 울림 (스누즈)
-          </button>
+          {!isTest && (
+            <button
+              onClick={onSnooze}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-400/40 bg-indigo-500/20 py-3 text-sm font-bold text-indigo-200 hover:bg-indigo-500/30 transition"
+            >
+              <TimerReset className="h-4 w-4" /> {alarm.snoozeMinutes}분 뒤 다시 울림 (스누즈)
+            </button>
+          )}
 
           <button
             onClick={onDismissOnly}
-            className="flex w-full items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-medium text-slate-400 hover:text-slate-200"
+            className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-slate-800 py-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
           >
-            <X className="h-3.5 w-3.5" /> 알람만 끄기
+            <X className="h-3.5 w-3.5" /> {isTest ? '테스트 알람 끄기' : '알람만 끄기'}
           </button>
         </div>
       </div>

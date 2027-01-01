@@ -142,7 +142,8 @@ export interface WorkShift {
 }
 
 export type AlarmSound = 'chime' | 'bell' | 'pulse';
-export type AlarmMissionType = 'none' | 'electrical_quiz' | 'math';
+export type AlarmMissionType = 'none' | 'triangle_count' | 'math';
+export type MissionDifficulty = 'easy' | 'medium' | 'hard';
 
 export interface Alarm {
   id: string;
@@ -155,6 +156,7 @@ export interface Alarm {
   sound: AlarmSound;
   snoozeMinutes: number;
   missionType: AlarmMissionType;
+  missionDifficulty: MissionDifficulty; // 하 / 중 / 상
   missionCount: number; // 맞출 문제 수 (1~3)
   linkedShiftId?: string;
   lastTriggeredKey?: string;

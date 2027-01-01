@@ -206,14 +206,15 @@ export function createSampleState(now: Date = new Date()): AppState {
   const alarms: Alarm[] = [
     {
       id: 'alarm-sample-1',
-      label: '야간 편의점 출근 기상 (전기기사 실기)',
+      label: '야간 편의점 출근 기상 (삼각형 세기)',
       time: `${recHH}:${recMM}`,
       repeatDays: [1, 3, 5],
       enabled: false,
       autoStartDay: true,
       sound: 'chime',
       snoozeMinutes: 5,
-      missionType: 'electrical_quiz',
+      missionType: 'triangle_count',
+      missionDifficulty: 'medium',
       missionCount: 1,
     },
   ];
@@ -273,6 +274,14 @@ function migrateWorkplace(w: Partial<Workplace>): Workplace {
 }
 
 function migrateAlarm(a: Partial<Alarm>): Alarm {
+  const rawMission = String(a.missionType ?? 'none');
+  const missionType: Alarm['missionType'] =
+    rawMission === 'electrical_quiz' || rawMission === 'triangle_count'
+      ? 'triangle_count'
+      : rawMission === 'math'
+      ? 'math'
+      : 'none';
+
   return {
     id: a.id ?? generateId('alarm'),
     label: a.label ?? '기상 알람',
@@ -283,7 +292,8 @@ function migrateAlarm(a: Partial<Alarm>): Alarm {
     autoStartDay: a.autoStartDay ?? true,
     sound: a.sound ?? 'chime',
     snoozeMinutes: a.snoozeMinutes ?? 5,
-    missionType: a.missionType ?? 'none',
+    missionType,
+    missionDifficulty: a.missionDifficulty ?? 'medium',
     missionCount: a.missionCount ?? 1,
     linkedShiftId: a.linkedShiftId,
     lastTriggeredKey: a.lastTriggeredKey,

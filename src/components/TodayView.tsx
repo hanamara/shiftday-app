@@ -166,11 +166,12 @@ export const TodayView: React.FC<TodayViewProps> = ({
       autoStartDay: true,
       sound: 'chime',
       snoozeMinutes: 5,
-      missionType: 'electrical_quiz',
+      missionType: 'triangle_count',
+      missionDifficulty: 'medium',
       missionCount: 1,
       linkedShiftId,
     });
-    showToast(`${timeStr} 전기기사 실기 기상 알람이 등록되었습니다.`);
+    showToast(`${timeStr} 삼각형 세기 기상 알람이 등록되었습니다.`);
   };
 
   return (

@@ -69,7 +69,7 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk ShiftDay-android.apk
           rm -f android/app/release-keystore.jks
           VERSION_CODE=$((GITHUB_RUN_NUMBER + 1))
-          VERSION_NAME="2.1.${VERSION_CODE}"
+          VERSION_NAME="2.2.${VERSION_CODE}"
           COMMIT_MSG=$(git log -1 --pretty=%s)
           jq -n \
             --argjson code "$VERSION_CODE" \
@@ -91,7 +91,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: ShiftDay Android APK (Latest v2.1)
+          name: ShiftDay Android APK (Latest v2.2)
           body: |
             ## 📱 ShiftDay v2.1 최신 서명 설치 파일 (인앱 자동 업데이트 지원!)
             고정 서명 키 + **인앱 자동 업데이트**가 내장되어 있어, 이 버전을 한 번 설치해 두시면 앞으로 새 버전이 나올 때마다 앱을 켤 때 자동으로 알려주고 앱 안에서 원터치로 업데이트됩니다! (API 키·데이터 100% 보존)
