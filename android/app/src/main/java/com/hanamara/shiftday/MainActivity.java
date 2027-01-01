@@ -1,8 +1,13 @@
 package com.hanamara.shiftday;
 
 import android.content.Intent;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.View;
 import androidx.activity.EdgeToEdge;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import com.hanamara.shiftday.alarm.ShiftAlarmPlugin;
 import com.hanamara.shiftday.calendar.CalendarSyncPlugin;
@@ -25,6 +30,21 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(IncomingSchedulePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+
+        // Ensure WebView never draws underneath the status bar (clock/notch) or navigation bar
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            contentView.setBackgroundColor(Color.parseColor("#020617"));
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(contentView);
+        }
+
         IncomingSchedulePlugin.captureIntent(getIntent());
     }
 

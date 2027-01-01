@@ -3,10 +3,87 @@ import type { FoodItem } from '../types';
 export interface AiNutritionResult {
   food: Omit<FoodItem, 'id' | 'source'>;
   note: string;
+  modelUsed?: string;
 }
 
-// 사용자의 flash 할당량을 보존하기 위해 오직 flash-lite 모델만 사용합니다!
-const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.0-flash-lite'];
+// Fallback candidates strictly limited to flash-lite models (never uses user's flash/pro quota)
+const FALLBACK_FLASH_LITE_MODELS = [
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+];
+
+let cachedFlashLiteModels: { keyHash: string; models: string[]; fetchedAt: number } | null = null;
+
+/**
+ * Filter & rank ONLY active flash-lite models from Gemini ListModels API.
+ * Strictly excludes standard `flash` / `pro` / audio / tts / image / embedding models.
+ */
+export function selectActiveFlashLiteModels(
+  rawModels: Array<{ name?: string; supportedGenerationMethods?: string[] }>
+): string[] {
+  const candidates = rawModels
+    .filter((m) => {
+      const name = String(m.name ?? '').replace(/^models\//, '');
+      const methods = Array.isArray(m.supportedGenerationMethods)
+        ? m.supportedGenerationMethods
+        : [];
+      if (!methods.includes('generateContent')) return false;
+      // STRICTLY flash-lite only!
+      if (!/flash-lite/i.test(name)) return false;
+      // Exclude retired 2.0 or specialized non-JSON models
+      if (/^gemini-2\.0-/i.test(name)) return false;
+      if (/tts|audio|image|embedding|live|robotics|computer/i.test(name)) return false;
+      return true;
+    })
+    .map((m) => String(m.name ?? '').replace(/^models\//, ''));
+
+  const scoreModel = (name: string): number => {
+    if (name === 'gemini-flash-lite-latest') return 900;
+    const verMatch = name.match(/gemini-(\d+)(?:\.(\d+))?-flash-lite/i);
+    const major = verMatch ? parseInt(verMatch[1], 10) : 0;
+    const minor = verMatch && verMatch[2] ? parseInt(verMatch[2], 10) : 0;
+    const isStable = !/preview|exp|-\d{2}-\d{2}|-\d{3}$/i.test(name);
+    return major * 100 + minor * 10 + (isStable ? 5 : 0);
+  };
+
+  return Array.from(new Set(candidates)).sort((a, b) => scoreModel(b) - scoreModel(a));
+}
+
+async function resolveFlashLiteModels(apiKey: string): Promise<string[]> {
+  const keyHash = apiKey.slice(-8);
+  const now = Date.now();
+  if (
+    cachedFlashLiteModels &&
+    cachedFlashLiteModels.keyHash === keyHash &&
+    now - cachedFlashLiteModels.fetchedAt < 10 * 60 * 1000 &&
+    cachedFlashLiteModels.models.length > 0
+  ) {
+    return cachedFlashLiteModels.models;
+  }
+
+  try {
+    const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+      apiKey
+    )}&pageSize=100`;
+    const res = await fetch(listUrl);
+    if (res.ok) {
+      const data = await res.json();
+      const discovered = selectActiveFlashLiteModels(
+        Array.isArray(data?.models) ? data.models : []
+      );
+      if (discovered.length > 0) {
+        cachedFlashLiteModels = { keyHash, models: discovered, fetchedAt: now };
+        return discovered;
+      }
+    }
+  } catch {
+    // Fall back to static list if ListModels is unreachable
+  }
+
+  return FALLBACK_FLASH_LITE_MODELS;
+}
 
 /**
  * 스마트폰 고화질 사진을 Canvas로 리사이즈(최대 1024px JPEG)하여 빠른 AI 전송용 Base64 생성
@@ -71,14 +148,17 @@ function toNum(v: unknown, fallback = 0): number {
 async function callGeminiJson(
   apiKey: string,
   parts: Array<Record<string, unknown>>
-): Promise<Record<string, unknown>> {
+): Promise<{ obj: Record<string, unknown>; modelUsed: string }> {
   const key = apiKey.trim();
   if (!key) {
     throw new Error('설정 탭에서 무료 Google Gemini API 키를 먼저 입력해 주세요.');
   }
 
+  const models = await resolveFlashLiteModels(key);
   let lastErr: Error | null = null;
-  for (const model of GEMINI_MODELS) {
+  let primaryNon404Err: Error | null = null;
+
+  for (const model of models) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
       const res = await fetch(url, {
@@ -95,7 +175,21 @@ async function callGeminiJson(
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        throw new Error(`Gemini API HTTP ${res.status} ${errText.slice(0, 120)}`);
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          throw new Error(`API 키 인증 오류 (HTTP ${res.status}): 키가 올바른지 확인해 주세요.`);
+        }
+        if (res.status === 429) {
+          const e = new Error(
+            `[${model}] 무료 할당량(분당/일일 한도)을 잠시 초과했습니다. 잠시 후 다시 시도해 주세요.`
+          );
+          if (!primaryNon404Err) primaryNon404Err = e;
+          throw e;
+        }
+        const err = new Error(`[${model}] HTTP ${res.status} ${errText.slice(0, 110)}`);
+        if (res.status !== 404 && !primaryNon404Err) {
+          primaryNon404Err = err;
+        }
+        throw err;
       }
 
       const data = await res.json();
@@ -103,16 +197,25 @@ async function callGeminiJson(
       if (!text || typeof text !== 'string') {
         throw new Error('AI 응답에서 영양성분 JSON을 받지 못했습니다.');
       }
-      return parseJsonResponse(text);
+      return { obj: parseJsonResponse(text), modelUsed: model };
     } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err));
+      const e = err instanceof Error ? err : new Error(String(err));
+      lastErr = e;
+      // Stop immediately on invalid API key (400/401/403)
+      if (e.message.includes('API 키 인증 오류')) {
+        throw e;
+      }
     }
   }
 
-  throw lastErr ?? new Error('AI 영양성분 분석에 실패했습니다.');
+  throw primaryNon404Err ?? lastErr ?? new Error('사용 가능한 flash-lite 모델을 찾지 못했습니다.');
 }
 
-function mapAiPayload(obj: Record<string, unknown>, fallbackName: string): AiNutritionResult {
+function mapAiPayload(
+  obj: Record<string, unknown>,
+  fallbackName: string,
+  modelUsed: string
+): AiNutritionResult {
   const name = String(obj.name || fallbackName || '분석된 식품').trim();
   const brand = obj.brand ? String(obj.brand).trim() : undefined;
   const servingSize = Math.max(1, Math.round(toNum(obj.servingSize, 100)));
@@ -133,6 +236,7 @@ function mapAiPayload(obj: Record<string, unknown>, fallbackName: string): AiNut
       sodium: Math.max(0, Math.round(toNum(obj.sodium, 0))),
     },
     note: String(obj.note || '사진/제품명 기반으로 추출된 영양성분입니다. 필요 시 수정 후 저장하세요.'),
+    modelUsed,
   };
 }
 
@@ -166,12 +270,12 @@ ${productNameHint ? `사용자 입력 제품명 힌트: "${productNameHint}"` : 
   "note": "추출 근거 또는 한 줄 설명"
 }`;
 
-  const obj = await callGeminiJson(geminiApiKey, [
+  const { obj, modelUsed } = await callGeminiJson(geminiApiKey, [
     { text: prompt },
     { inlineData: { mimeType, data: base64 } },
   ]);
 
-  return mapAiPayload(obj, productNameHint || '사진 분석 식품');
+  return mapAiPayload(obj, productNameHint || '사진 분석 식품', modelUsed);
 }
 
 /**
@@ -201,6 +305,6 @@ export async function analyzeNutritionFromProductName(
   "note": "기준 중량 및 출처/추정 안내 한 줄"
 }`;
 
-  const obj = await callGeminiJson(geminiApiKey, [{ text: prompt }]);
-  return mapAiPayload(obj, trimmed);
+  const { obj, modelUsed } = await callGeminiJson(geminiApiKey, [{ text: prompt }]);
+  return mapAiPayload(obj, trimmed, modelUsed);
 }

@@ -189,7 +189,7 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
       const res = await analyzeNutritionFromProductName('바나나맛우유', geminiDraft.trim());
       setGeminiStatus({
         ok: true,
-        msg: `Gemini AI 연동 성공! (${res.food.name}: ${res.food.calories} kcal)`,
+        msg: `Gemini AI 연동 성공! [${res.modelUsed ?? 'flash-lite'}] (${res.food.name}: ${res.food.calories} kcal)`,
       });
     } catch (err) {
       setGeminiStatus({
@@ -328,8 +328,8 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
             <span>1. Google Gemini API 키 (2차 재분석 · flash-lite 전용)</span>
           </p>
           <p className="text-[11px] text-slate-400 leading-relaxed break-words">
-            1차는 무료 오프라인 OCR/DB가 처리하며, 필요할 때만{' '}
-            <strong className="text-purple-300">gemini-2.5-flash-lite</strong>를 호출합니다. (
+            1차는 무료 오프라인 OCR/DB가 처리하며, 필요할 때만 최신{' '}
+            <strong className="text-purple-300">flash-lite 계열 모델</strong>을 자동 탐색해 호출합니다. (
             <span className="text-purple-300 break-all">aistudio.google.com/apikey</span>)
           </p>
           <div className="flex items-center gap-1.5 w-full min-w-0">

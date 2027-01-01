@@ -333,16 +333,15 @@ export function App() {
 
   return (
     <div
-      className={`min-h-screen w-full overflow-x-hidden transition-colors ${
+      className={`min-h-screen w-full overflow-x-clip transition-colors ${
         isLight ? 'bg-slate-100 text-slate-900' : 'bg-slate-950 text-slate-100'
       }`}
     >
-      <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col overflow-x-hidden">
+      <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col overflow-x-clip">
         {/* Top Bar */}
         <header
-          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 0.75rem)' }}
-          className={`sticky top-0 z-30 flex items-center justify-between gap-2 px-3.5 sm:px-4 pb-3 backdrop-blur-md border-b ${
-            isLight ? 'bg-white/85 border-slate-200' : 'bg-slate-950/85 border-slate-800/80'
+          className={`sticky top-0 z-30 flex items-center justify-between gap-2 px-3.5 sm:px-4 py-3 backdrop-blur-md border-b ${
+            isLight ? 'bg-white/95 border-slate-200' : 'bg-slate-950/95 border-slate-800/80'
           }`}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -351,7 +350,7 @@ export function App() {
             </div>
             <div className="min-w-0">
               <h1 className={`text-sm font-extrabold tracking-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.5</span>
+                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.6</span>
               </h1>
               <p className="text-[10px] text-slate-400 truncate">
                 {isSleeping

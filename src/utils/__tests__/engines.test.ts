@@ -20,6 +20,7 @@ import { parseKoreanNutritionLabel } from '../nutritionParser';
 import { parseSharedScheduleText } from '../scheduleImportParser';
 import { convertRawCalendarEvents } from '../googleCalendarSync';
 import { normalizeHealthSnapshot } from '../healthConnect';
+import { selectActiveFlashLiteModels } from '../aiNutrition';
 import type { DayCycle, RecurringShiftRule, WorkShift, Workplace } from '../../types';
 
 describe('Dynamic Day & Sleep Rhythm Engine', () => {
@@ -460,5 +461,22 @@ describe('v2.4 Persistence Migration & Google Calendar Auto-Sync', () => {
     expect(rec.leanBodyMassKg).toBe(66.9);
     // 370 + 21.6 * 66.9 = 1815.04 -> 1815
     expect(rec.bmr).toBe(1815);
+  });
+
+  it('strictly selects only active flash-lite models and excludes flash/pro/retired 2.0', () => {
+    const picked = selectActiveFlashLiteModels([
+      { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.0-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-flash-lite-latest', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash-lite-tts', supportedGenerationMethods: ['generateContent'] },
+    ]);
+    expect(picked).toEqual([
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash-lite',
+      'gemini-2.5-flash-lite',
+    ]);
   });
 });
