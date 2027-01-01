@@ -31,10 +31,7 @@ public class AlarmRingingActivity extends AppCompatActivity {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
         }
-        getWindow().addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
-            WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHEN_SCREEN_ON
-        );
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         if (km != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
