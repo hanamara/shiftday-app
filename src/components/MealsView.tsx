@@ -282,6 +282,10 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setSearchMode(mode);
     setAiError(null);
     setAiNote(null);
+    setAiPreviewUrl(null);
+    setLastPhotoPayload(null);
+    setFirstPassCandidates([]);
+    setHasFirstPassDone(false);
     setModalOpen(true);
   };
 
@@ -372,6 +376,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
     }
     setAiError(null);
     setAiNote(null);
+    setAiPreviewUrl(null);
+    setLastPhotoPayload(null);
     setAiLoading(true);
     try {
       const res = await searchFirstPassByProductName(
@@ -444,6 +450,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
       cfSource
     );
     setAiPreviewUrl(null);
+    setLastPhotoPayload(null);
     setAiProductHint('');
     setCfName('');
     setAiNote(null);

@@ -549,13 +549,6 @@ export function computeNutritionRecommendation(profile: UserProfile): NutritionR
 }
 
 /**
- * Mifflin-St Jeor 기반 권장 일일 칼로리 계산
- */
-export function calculateRecommendedCalories(profile: UserProfile): number {
-  return computeNutritionRecommendation(profile).targetCalories;
-}
-
-/**
  * 완료된 수면 사이클의 실제 수면 시간(시간 단위) 계산
  */
 export function getActualSleepHours(cycle: DayCycle): number | null {

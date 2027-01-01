@@ -135,12 +135,15 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
     window.setTimeout(() => setTestCountdownMsg(null), 6500);
   };
 
+  const minuteTick = Math.floor(now.getTime() / 60_000);
+  const minuteDate = useMemo(() => new Date(minuteTick * 60_000), [minuteTick]);
+
   const sleepAdvice = useMemo(
-    () => computeNextShiftSleepAdvice(shifts, workplaces, settings, now),
-    [shifts, workplaces, settings, now]
+    () => computeNextShiftSleepAdvice(shifts, workplaces, settings, minuteDate),
+    [shifts, workplaces, settings, minuteDate]
   );
 
-  const cycleOptions = useMemo(() => computeSleepCycleOptions(now), [now]);
+  const cycleOptions = useMemo(() => computeSleepCycleOptions(minuteDate), [minuteDate]);
 
   const requestNotification = async () => {
     if (typeof Notification === 'undefined') return;

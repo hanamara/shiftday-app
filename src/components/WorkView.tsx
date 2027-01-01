@@ -317,9 +317,12 @@ export const WorkView: React.FC<WorkViewProps> = ({
     [viewYear, viewMonth, shifts, recurringRules, workplaces]
   );
 
+  const minuteTick = Math.floor(now.getTime() / 60_000);
+  const minuteDate = useMemo(() => new Date(minuteTick * 60_000), [minuteTick]);
+
   const payroll = useMemo(
-    () => calculateMonthlyPayroll(shifts, workplaces, viewYear, viewMonth, now, recurringRules),
-    [shifts, workplaces, viewYear, viewMonth, now, recurringRules]
+    () => calculateMonthlyPayroll(shifts, workplaces, viewYear, viewMonth, minuteDate, recurringRules),
+    [shifts, workplaces, viewYear, viewMonth, minuteDate, recurringRules]
   );
 
   const shiftsByDate = useMemo(() => {
@@ -1321,7 +1324,7 @@ export const WorkView: React.FC<WorkViewProps> = ({
                   <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
                     <div className="flex items-center justify-between">
                       <p className="text-[11px] font-bold text-slate-300">
-                        연동할 캘린더 선택 ({selectedCalIds.length}개 선택됨)
+                        연동할 캘린더 ({selectedCalIds.length > 0 ? `${selectedCalIds.length}개 선택` : 'Google 기본 자동'})
                       </p>
                       <button
                         type="button"

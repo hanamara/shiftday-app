@@ -350,7 +350,7 @@ export function App() {
             </div>
             <div className="min-w-0">
               <h1 className={`text-sm font-extrabold tracking-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.6</span>
+                ShiftDay <span className="text-[10px] font-semibold text-indigo-400">v2.7</span>
               </h1>
               <p className="text-[10px] text-slate-400 truncate">
                 {isSleeping

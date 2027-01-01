@@ -91,9 +91,12 @@ export const TodayView: React.FC<TodayViewProps> = ({
     window.setTimeout(() => setToastMsg(null), 2600);
   };
 
+  const minuteTick = Math.floor(now.getTime() / 60_000);
+  const minuteDate = useMemo(() => new Date(minuteTick * 60_000), [minuteTick]);
+
   const rhythm = useMemo(
-    () => (activeCycle ? computeRhythmSnapshot(activeCycle, settings, now) : null),
-    [activeCycle, settings, now]
+    () => (activeCycle ? computeRhythmSnapshot(activeCycle, settings, minuteDate) : null),
+    [activeCycle, settings, minuteDate]
   );
 
   const windowShifts = useMemo(() => {
@@ -108,18 +111,18 @@ export const TodayView: React.FC<TodayViewProps> = ({
   );
 
   const sleepAdvice = useMemo(
-    () => computeNextShiftSleepAdvice(windowShifts, workplaces, settings, now, activeCycle),
-    [windowShifts, workplaces, settings, now, activeCycle]
+    () => computeNextShiftSleepAdvice(windowShifts, workplaces, settings, minuteDate, activeCycle),
+    [windowShifts, workplaces, settings, minuteDate, activeCycle]
   );
 
   const upcomingEventAdvice = useMemo(
-    () => computeUpcomingEventAdvice(personalEvents, settings, now, activeCycle),
-    [personalEvents, settings, now, activeCycle]
+    () => computeUpcomingEventAdvice(personalEvents, settings, minuteDate, activeCycle),
+    [personalEvents, settings, minuteDate, activeCycle]
   );
 
   const sleepCycleOptions = useMemo(
-    () => computeSleepCycleOptions(activeCycle?.sleepStartAt ? new Date(activeCycle.sleepStartAt) : now),
-    [activeCycle?.sleepStartAt, now]
+    () => computeSleepCycleOptions(activeCycle?.sleepStartAt ? new Date(activeCycle.sleepStartAt) : minuteDate),
+    [activeCycle?.sleepStartAt, minuteDate]
   );
 
   const activeMeals = useMemo(
@@ -137,12 +140,12 @@ export const TodayView: React.FC<TodayViewProps> = ({
       calculateMonthlyPayroll(
         shifts,
         workplaces,
-        now.getFullYear(),
-        now.getMonth() + 1,
-        now,
+        minuteDate.getFullYear(),
+        minuteDate.getMonth() + 1,
+        minuteDate,
         recurringRules
       ),
-    [shifts, workplaces, now, recurringRules]
+    [shifts, workplaces, minuteDate, recurringRules]
   );
 
   const isSleeping = Boolean(activeCycle?.sleepStartAt && !activeCycle?.wokeNextAt);

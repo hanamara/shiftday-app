@@ -182,6 +182,13 @@ describe('Triangle Count Puzzle & Korean Nutrition Label Parser', () => {
     expect(parsed.food.fat).toBe(9);
     expect(parsed.food.protein).toBe(11);
     expect(parsed.food.sodium).toBe(450);
+
+    // Regression: trailing digit '9' at line end must NOT be corrupted to 'g'
+    const nineOcr = '열량 299\n단백질 19\n탄수화물 39';
+    const parsedNine = parseKoreanNutritionLabel(nineOcr);
+    expect(parsedNine.food.calories).toBe(299);
+    expect(parsedNine.food.protein).toBe(19);
+    expect(parsedNine.food.carbs).toBe(39);
   });
 
   it('detects sleep-window clash danger and computes bio-rhythm days until next shift', () => {

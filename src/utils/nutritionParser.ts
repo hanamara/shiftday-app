@@ -51,8 +51,7 @@ export function parseKoreanNutritionLabel(
     .replace(/\r/g, '\n')
     .replace(/kca[1lI]/gi, 'kcal')
     .replace(/칼로리/g, 'kcal')
-    .replace(/(\d)\s*[.,]\s*(\d)/g, '$1.$2')
-    .replace(/9\s*(?=\n|$)/g, 'g'); // rare OCR g->9 at line end kept conservative
+    .replace(/(\d)\s*[.,]\s*(\d)/g, '$1.$2');
 
   const flat = normalized.replace(/\n+/g, ' ').replace(/\s{2,}/g, ' ');
 

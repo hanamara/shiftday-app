@@ -51,11 +51,6 @@ export const DEFAULT_SETTINGS: UserSettings = {
   },
   caffeineCutoffBeforeSleepHours: 6,
   dailyCalorieGoal: 2200,
-  macroRatios: {
-    carbs: 50,
-    protein: 25,
-    fat: 25,
-  },
   mfdsApiKey: '',
   geminiApiKey: '',
   theme: 'dark',
@@ -254,7 +249,6 @@ export function createSampleState(now: Date = new Date()): AppState {
     customFoods: [],
     recipes: sampleRecipes,
     alarms,
-    quizProgress: { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: DEFAULT_SETTINGS,
     meta: {
       updatedAt: 0,
@@ -277,7 +271,6 @@ export function createEmptyState(): AppState {
     customFoods: [],
     recipes: [],
     alarms: [],
-    quizProgress: { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: DEFAULT_SETTINGS,
     meta: {
       updatedAt: Date.now(),
@@ -300,7 +293,6 @@ function migrateWorkplace(w: Partial<Workplace>): Workplace {
     hasOvertimeAllowance: w.hasOvertimeAllowance ?? false,
     taxType: w.taxType ?? 'none',
     insuranceOptions: { ...DEFAULT_INSURANCE_OPTIONS, ...(w.insuranceOptions ?? {}) },
-    customTaxRate: w.customTaxRate,
     payDay: w.payDay ?? 10,
     prepMinutes: w.prepMinutes ?? 50,
     defaultBreakMinutes: w.defaultBreakMinutes ?? 30,
@@ -367,9 +359,18 @@ export function normalizeParsedState(parsed: Partial<AppState>, fallbackUpdatedA
       ? 0
       : fallbackUpdatedAt;
 
+  const dayCycles = Array.isArray(parsed.dayCycles) ? parsed.dayCycles : [];
+  const rawActiveId = parsed.activeCycleId ?? null;
+  const resolvedActiveId =
+    rawActiveId && dayCycles.some((c) => c.id === rawActiveId)
+      ? rawActiveId
+      : dayCycles.length > 0
+      ? dayCycles[dayCycles.length - 1].id
+      : null;
+
   return {
-    dayCycles: Array.isArray(parsed.dayCycles) ? parsed.dayCycles : [],
-    activeCycleId: parsed.activeCycleId ?? null,
+    dayCycles,
+    activeCycleId: resolvedActiveId,
     workplaces: Array.isArray(parsed.workplaces) ? parsed.workplaces.map(migrateWorkplace) : [],
     recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
     shifts: Array.isArray(parsed.shifts) ? parsed.shifts : [],
@@ -379,17 +380,12 @@ export function normalizeParsedState(parsed: Partial<AppState>, fallbackUpdatedA
     customFoods: Array.isArray(parsed.customFoods) ? parsed.customFoods : [],
     recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
     alarms: Array.isArray(parsed.alarms) ? parsed.alarms.map(migrateAlarm) : [],
-    quizProgress: parsed.quizProgress ?? { missedCounts: {}, solvedTotal: 0, correctStreak: 0 },
     settings: {
       ...DEFAULT_SETTINGS,
       ...(parsed.settings ?? {}),
       mealOffsets: {
         ...DEFAULT_SETTINGS.mealOffsets,
         ...(parsed.settings?.mealOffsets ?? {}),
-      },
-      macroRatios: {
-        ...DEFAULT_SETTINGS.macroRatios,
-        ...(parsed.settings?.macroRatios ?? {}),
       },
       profile: {
         ...DEFAULT_SETTINGS.profile,
@@ -1098,24 +1094,6 @@ export function useAppStore() {
     [commitState]
   );
 
-  const recordQuizResult = useCallback(
-    (questionId: string, correct: boolean) => {
-      commitState((prev) => {
-        const cur = prev.quizProgress.missedCounts[questionId] ?? 0;
-        const nextCount = correct ? Math.max(0, cur - 1) : Math.min(10, cur + 1);
-        return {
-          ...prev,
-          quizProgress: {
-            missedCounts: { ...prev.quizProgress.missedCounts, [questionId]: nextCount },
-            solvedTotal: prev.quizProgress.solvedTotal + (correct ? 1 : 0),
-            correctStreak: correct ? prev.quizProgress.correctStreak + 1 : 0,
-          },
-        };
-      });
-    },
-    [commitState]
-  );
-
   const updateSettings = useCallback(
     (patch: Partial<UserSettings>) => {
       commitState((prev) => ({
@@ -1126,9 +1104,6 @@ export function useAppStore() {
           mealOffsets: patch.mealOffsets
             ? { ...prev.settings.mealOffsets, ...patch.mealOffsets }
             : prev.settings.mealOffsets,
-          macroRatios: patch.macroRatios
-            ? { ...prev.settings.macroRatios, ...patch.macroRatios }
-            : prev.settings.macroRatios,
           profile: patch.profile
             ? { ...prev.settings.profile, ...patch.profile }
             : prev.settings.profile,
@@ -1222,6 +1197,7 @@ export function useAppStore() {
         mfdsApiKey: prev.settings.mfdsApiKey,
         geminiApiKey: prev.settings.geminiApiKey,
         calendarSync: prev.settings.calendarSync ?? { ...DEFAULT_CALENDAR_SYNC },
+        healthSync: prev.settings.healthSync ?? { ...DEFAULT_HEALTH_SYNC },
       },
     }));
   }, [commitState]);
@@ -1237,6 +1213,7 @@ export function useAppStore() {
             mfdsApiKey: prev.settings.mfdsApiKey,
             geminiApiKey: prev.settings.geminiApiKey,
             calendarSync: prev.settings.calendarSync ?? { ...DEFAULT_CALENDAR_SYNC },
+            healthSync: prev.settings.healthSync ?? { ...DEFAULT_HEALTH_SYNC },
           },
         };
       },
@@ -1278,7 +1255,6 @@ export function useAppStore() {
     addAlarm,
     updateAlarm,
     deleteAlarm,
-    recordQuizResult,
     updateSettings,
     applyHealthConnectSnapshot,
     exportDataJson,

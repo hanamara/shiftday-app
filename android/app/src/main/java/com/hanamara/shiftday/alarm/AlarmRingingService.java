@@ -214,12 +214,15 @@ public class AlarmRingingService extends Service {
         );
 
         boolean hasMission = !"none".equals(currentMissionType);
+        String missionHint = "math".equals(currentMissionType)
+            ? currentTimeStr + " · 탭하여 암산 미션을 풀고 알람을 끄세요!"
+            : currentTimeStr + " · 탭하여 삼각형 세기 미션을 풀고 알람을 끄세요!";
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("⏰ " + currentLabel)
             .setContentText(
                 hasMission
-                    ? currentTimeStr + " · 탭하여 삼각형 세기 미션을 풀고 알람을 끄세요!"
+                    ? missionHint
                     : currentTimeStr + " · 탭하여 알람을 끄고 오늘 하루(T₀)를 시작하세요"
             )
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -230,7 +233,7 @@ public class AlarmRingingService extends Service {
             .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi);
 
-        if (!hasMission) {
+        if (!hasMission && !currentIsTest) {
             builder.addAction(0, "☀️ 기상 시작", wakePi);
             builder.addAction(0, currentSnoozeMin + "분 스누즈", snoozePi);
         }

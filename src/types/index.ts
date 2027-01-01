@@ -105,7 +105,6 @@ export interface Workplace {
   hasOvertimeAllowance: boolean; // 일 8시간 초과 +0.5x (5인 이상)
   taxType: TaxType;
   insuranceOptions?: InsuranceOptions;
-  customTaxRate?: number; // legacy fallback
   payDay: number; // 1~31
   prepMinutes: number; // 출근 준비 + 이동 시간
   defaultBreakMinutes: number;
@@ -208,23 +207,12 @@ export interface UserSettings {
   };
   caffeineCutoffBeforeSleepHours: number;
   dailyCalorieGoal: number;
-  macroRatios: {
-    carbs: number;
-    protein: number;
-    fat: number;
-  };
   mfdsApiKey: string;
   geminiApiKey: string;
   theme: 'dark' | 'light';
   profile: UserProfile;
   calendarSync?: CalendarSyncSettings;
   healthSync?: HealthSyncSettings;
-}
-
-export interface QuizProgress {
-  missedCounts: Record<string, number>; // 문제 ID -> 틀림/모름 횟수 (Anki 가중치)
-  solvedTotal: number;
-  correctStreak: number;
 }
 
 export type EventCategory = 'important' | 'appointment' | 'study' | 'other';
@@ -262,7 +250,6 @@ export interface AppState {
   customFoods: FoodItem[];
   recipes: Recipe[];
   alarms: Alarm[];
-  quizProgress: QuizProgress;
   settings: UserSettings;
   meta?: AppStateMeta;
 }
