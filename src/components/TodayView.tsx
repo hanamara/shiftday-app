@@ -1,0 +1,585 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlarmClock,
+  AlertTriangle,
+  BedDouble,
+  Clock,
+  Coffee,
+  Flame,
+  Moon,
+  Plus,
+  Sparkles,
+  Sun,
+  Utensils,
+  Wallet,
+  Briefcase,
+  CheckCircle2,
+  Edit3,
+} from 'lucide-react';
+import type {
+  Alarm,
+  DayCycle,
+  MealLog,
+  MealSlot,
+  TabKey,
+  UserSettings,
+  WorkShift,
+  Workplace,
+} from '../types';
+import {
+  buildMealSchedule,
+  computeNextShiftSleepAdvice,
+  computeRhythmSnapshot,
+  computeSleepCycleOptions,
+  formatDurationMinutes,
+  formatTime,
+  formatTimeWithDayHint,
+  toLocalDateKey,
+} from '../utils/rhythm';
+import { calculateMonthlyPayroll, formatKRW } from '../utils/payroll';
+
+interface TodayViewProps {
+  now: Date;
+  activeCycle: DayCycle | null;
+  shifts: WorkShift[];
+  workplaces: Workplace[];
+  mealLogs: MealLog[];
+  settings: UserSettings;
+  onStartNewDay: (wakeDate?: Date) => void;
+  onAdjustWakeTime: (newWakeIso: string) => void;
+  onStartSleep: (sleepDate?: Date) => void;
+  onCancelSleep: () => void;
+  onAddAlarm: (alarm: Omit<Alarm, 'id'>) => void;
+  onNavigateTab: (tab: TabKey, presetSlot?: MealSlot) => void;
+}
+
+export const TodayView: React.FC<TodayViewProps> = ({
+  now,
+  activeCycle,
+  shifts,
+  workplaces,
+  mealLogs,
+  settings,
+  onStartNewDay,
+  onAdjustWakeTime,
+  onStartSleep,
+  onCancelSleep,
+  onAddAlarm,
+  onNavigateTab,
+}) => {
+  const [editingWake, setEditingWake] = useState(false);
+  const [wakeInput, setWakeInput] = useState('');
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 2600);
+  };
+
+  const rhythm = useMemo(
+    () => (activeCycle ? computeRhythmSnapshot(activeCycle, settings, now) : null),
+    [activeCycle, settings, now]
+  );
+
+  const mealSchedule = useMemo(
+    () => (activeCycle ? buildMealSchedule(activeCycle, settings, shifts, workplaces) : []),
+    [activeCycle, settings, shifts, workplaces]
+  );
+
+  const sleepAdvice = useMemo(
+    () => computeNextShiftSleepAdvice(shifts, workplaces, settings, now),
+    [shifts, workplaces, settings, now]
+  );
+
+  const sleepCycleOptions = useMemo(
+    () => computeSleepCycleOptions(activeCycle?.sleepStartAt ? new Date(activeCycle.sleepStartAt) : now),
+    [activeCycle?.sleepStartAt, now]
+  );
+
+  const activeMeals = useMemo(
+    () => (activeCycle ? mealLogs.filter((m) => m.dayCycleId === activeCycle.id) : []),
+    [activeCycle, mealLogs]
+  );
+
+  const todayCalories = useMemo(
+    () => activeMeals.reduce((sum, m) => sum + m.calories, 0),
+    [activeMeals]
+  );
+
+  const payroll = useMemo(
+    () => calculateMonthlyPayroll(shifts, workplaces, now.getFullYear(), now.getMonth() + 1, now),
+    [shifts, workplaces, now]
+  );
+
+  const isSleeping = Boolean(activeCycle?.sleepStartAt && !activeCycle?.wokeNextAt);
+  const sleepingMinutes = useMemo(() => {
+    if (!isSleeping || !activeCycle?.sleepStartAt) return 0;
+    return Math.max(0, Math.floor((now.getTime() - new Date(activeCycle.sleepStartAt).getTime()) / 60_000));
+  }, [isSleeping, activeCycle?.sleepStartAt, now]);
+
+  const openWakeEditor = () => {
+    if (!activeCycle) return;
+    const d = new Date(activeCycle.wakeUpAt);
+    const localIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    setWakeInput(localIso);
+    setEditingWake(true);
+  };
+
+  const saveWakeEdit = () => {
+    if (!wakeInput) return;
+    const parsed = new Date(wakeInput);
+    if (!Number.isNaN(parsed.getTime())) {
+      onAdjustWakeTime(parsed.toISOString());
+      setEditingWake(false);
+      showToast('기상 시각이 수정되어 식사·수면 시간표가 재계산되었습니다.');
+    }
+  };
+
+  const createQuickAlarm = (isoTarget: string, label: string, linkedShiftId?: string) => {
+    const d = new Date(isoTarget);
+    const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    onAddAlarm({
+      label,
+      time: timeStr,
+      repeatDays: [],
+      targetDate: toLocalDateKey(d),
+      enabled: true,
+      autoStartDay: true,
+      sound: 'chime',
+      snoozeMinutes: 5,
+      linkedShiftId,
+    });
+    showToast(`${timeStr} 기상 알람이 등록되었습니다.`);
+  };
+
+  return (
+    <div className="space-y-4 pb-6">
+      {toastMsg && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 rounded-full bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-lg shadow-indigo-950/40 animate-pulse">
+          {toastMsg}
+        </div>
+      )}
+
+      {/* Hero: Dynamic Day / Sleep Status Card */}
+      {!activeCycle ? (
+        <section className="rounded-3xl bg-gradient-to-br from-indigo-950 via-slate-900 to-slate-950 border border-indigo-500/30 p-6 text-center shadow-xl">
+          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+            <Sun className="h-8 w-8" />
+          </div>
+          <h2 className="text-xl font-bold text-white">지금 막 일어나셨나요?</h2>
+          <p className="mt-1.5 text-sm text-slate-300">
+            기상 버튼을 누르면 지금 이 순간부터 <strong className="text-amber-300">나만의 낮</strong>이 시작됩니다.
+          </p>
+          <button
+            onClick={() => {
+              onStartNewDay(new Date());
+              showToast('오늘 하루가 시작되었습니다! 식사·수면 시간표가 준비됐어요.');
+            }}
+            className="mt-5 w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 py-3.5 text-base font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:brightness-110 active:scale-[0.99] transition"
+          >
+            ☀️ 기상 완료 · 오늘 하루 시작하기
+          </button>
+        </section>
+      ) : isSleeping ? (
+        <section className="rounded-3xl bg-gradient-to-br from-indigo-950 via-slate-900 to-purple-950/70 border border-indigo-400/30 p-5 shadow-xl">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/20 px-3 py-1 text-xs font-semibold text-indigo-300">
+              <Moon className="h-3.5 w-3.5" /> 수면 중
+            </span>
+            <span className="text-xs text-slate-400">
+              취침 시작 {formatTime(activeCycle.sleepStartAt!)}
+            </span>
+          </div>
+
+          <div className="mt-4 flex items-baseline justify-between">
+            <div>
+              <p className="text-xs text-slate-400">현재 수면 경과</p>
+              <p className="text-3xl font-extrabold tracking-tight text-white">
+                {formatDurationMinutes(sleepingMinutes)}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-slate-400">권장 기상 (7.5시간)</p>
+              <p className="text-lg font-bold text-indigo-300">
+                {formatTime(sleepCycleOptions[2].wakeAt)}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 flex gap-2.5">
+            <button
+              onClick={() => {
+                onStartNewDay(new Date());
+                showToast('좋은 하루 시작! 새로운 기상 기준 시간표가 생성됐어요.');
+              }}
+              className="flex-1 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg hover:brightness-105 active:scale-[0.99] transition"
+            >
+              ☀️ 기상 완료 · 새 하루 시작
+            </button>
+            <button
+              onClick={onCancelSleep}
+              className="rounded-2xl border border-slate-700 bg-slate-800/70 px-4 py-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              취침 취소
+            </button>
+          </div>
+        </section>
+      ) : (
+        rhythm && (
+          <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/70 to-slate-900 dark:from-slate-900 dark:via-indigo-950/70 dark:to-slate-900 border border-indigo-500/25 p-5 shadow-xl text-slate-100">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                  rhythm.phase === 'overtime'
+                    ? 'bg-rose-500/20 text-rose-300'
+                    : rhythm.phase === 'winddown'
+                    ? 'bg-purple-500/20 text-purple-300'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {rhythm.phaseLabel}
+              </span>
+              <button
+                onClick={openWakeEditor}
+                className="inline-flex items-center gap-1 rounded-full bg-slate-800/80 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700 transition"
+                title="기상 시각 수정"
+              >
+                <Edit3 className="h-3 w-3" />
+                기상 {formatTime(activeCycle.wakeUpAt)}
+              </button>
+            </div>
+
+            {editingWake && (
+              <div className="mt-3 flex items-center gap-2 rounded-2xl bg-slate-950/80 p-2.5 border border-slate-700">
+                <input
+                  type="datetime-local"
+                  value={wakeInput}
+                  onChange={(e) => setWakeInput(e.target.value)}
+                  className="flex-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-white outline-none focus:ring-1 focus:ring-indigo-400"
+                />
+                <button
+                  onClick={saveWakeEdit}
+                  className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  저장
+                </button>
+                <button
+                  onClick={() => setEditingWake(false)}
+                  className="rounded-lg bg-slate-700 px-2.5 py-1.5 text-xs text-slate-300"
+                >
+                  취소
+                </button>
+              </div>
+            )}
+
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              <div>
+                <p className="text-xs text-slate-400">깨어난 지</p>
+                <p className="mt-0.5 text-2xl font-extrabold tracking-tight text-white">
+                  {formatDurationMinutes(rhythm.awakeMinutes)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-indigo-300">
+                  내 몸 기준 {rhythm.bioClockText}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-xs text-slate-400">권장 취침 시각</p>
+                <p className="mt-0.5 text-xl font-bold text-amber-300">
+                  {formatTimeWithDayHint(rhythm.recommendedSleepAt, now.toISOString())}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  {rhythm.minutesUntilSleep > 0
+                    ? `${formatDurationMinutes(rhythm.minutesUntilSleep)} 남음`
+                    : `${formatDurationMinutes(Math.abs(rhythm.minutesUntilSleep))} 지남`}
+                </p>
+              </div>
+            </div>
+
+            {/* Awake Progress Bar */}
+            <div className="mt-4">
+              <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                <span>기상 T₀</span>
+                <span>활동 진행률 {rhythm.progressPercent}%</span>
+                <span>취침 권장</span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    rhythm.phase === 'overtime'
+                      ? 'bg-gradient-to-r from-rose-500 to-orange-500'
+                      : 'bg-gradient-to-r from-amber-400 via-indigo-400 to-purple-500'
+                  }`}
+                  style={{ width: `${rhythm.progressPercent}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Quick Day Actions */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                onClick={() => {
+                  onStartSleep(new Date());
+                  showToast('수면 모드로 전환했습니다. 푹 주무세요!');
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 py-2.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/30 transition"
+              >
+                <BedDouble className="h-4 w-4" /> 지금 수면 시작
+              </button>
+              <button
+                onClick={() => {
+                  onStartNewDay(new Date());
+                  showToast('새 기상 시각으로 하루를 다시 시작했습니다.');
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-2xl bg-slate-800/90 border border-slate-700 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition"
+              >
+                <Sun className="h-4 w-4 text-amber-400" /> 새로 기상 시작
+              </button>
+            </div>
+          </section>
+        )
+      )}
+
+      {/* Next Part-time Shift Reverse Sleep Advice */}
+      {sleepAdvice && (
+        <section
+          className={`rounded-2xl border p-4 ${
+            sleepAdvice.urgency === 'urgent'
+              ? 'bg-rose-950/40 border-rose-500/40'
+              : sleepAdvice.urgency === 'soon'
+              ? 'bg-amber-950/35 border-amber-500/40'
+              : 'bg-slate-900/80 dark:bg-slate-900/80 border-slate-800'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: sleepAdvice.workplace.color }}
+              />
+              <div>
+                <p className="text-xs font-bold text-slate-100">
+                  다음 알바: {sleepAdvice.workplace.name} ({formatTimeWithDayHint(sleepAdvice.shift.startAt, now.toISOString())} 출근)
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">{sleepAdvice.message}</p>
+              </div>
+            </div>
+            {sleepAdvice.urgency !== 'ok' && (
+              <AlertTriangle
+                className={`h-4 w-4 shrink-0 ${
+                  sleepAdvice.urgency === 'urgent' ? 'text-rose-400' : 'text-amber-400'
+                }`}
+              />
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/60 px-3 py-2 text-xs">
+            <div className="flex gap-3 text-slate-300">
+              <span>
+                권장 취침 <strong className="text-indigo-300">{formatTime(sleepAdvice.recommendedBedAt)}</strong>
+              </span>
+              <span>
+                권장 기상 <strong className="text-amber-300">{formatTime(sleepAdvice.recommendedWakeAt)}</strong>
+              </span>
+            </div>
+            <button
+              onClick={() =>
+                createQuickAlarm(
+                  sleepAdvice.recommendedWakeAt,
+                  `${sleepAdvice.workplace.name} 출근 기상`,
+                  sleepAdvice.shift.id
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/30 transition"
+            >
+              <AlarmClock className="h-3.5 w-3.5" /> 역산 알람 등록
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Quick KPI Summary Row: Calories + Monthly Pay */}
+      <div className="grid grid-cols-2 gap-3">
+        <button
+          onClick={() => onNavigateTab('meals')}
+          className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-left hover:border-emerald-500/40 transition"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-400">나의 하루 칼로리</span>
+            <Flame className="h-4 w-4 text-emerald-400" />
+          </div>
+          <p className="mt-1.5 text-xl font-extrabold text-white">
+            {todayCalories.toLocaleString()}
+            <span className="ml-1 text-xs font-normal text-slate-400">
+              / {settings.dailyCalorieGoal.toLocaleString()} kcal
+            </span>
+          </p>
+          <div className="mt-2 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full rounded-full ${
+                todayCalories > settings.dailyCalorieGoal ? 'bg-rose-400' : 'bg-emerald-400'
+              }`}
+              style={{
+                width: `${Math.min(100, Math.round((todayCalories / Math.max(1, settings.dailyCalorieGoal)) * 100))}%`,
+              }}
+            />
+          </div>
+        </button>
+
+        <button
+          onClick={() => onNavigateTab('work')}
+          className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-left hover:border-indigo-500/40 transition"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-400">{now.getMonth() + 1}월 예상 실수령</span>
+            <Wallet className="h-4 w-4 text-indigo-400" />
+          </div>
+          <p className="mt-1.5 text-lg font-extrabold text-white truncate">
+            {formatKRW(payroll.projected.netPay)}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-400">
+            확정 {formatKRW(payroll.confirmed.netPay)} · {payroll.projected.totalHours}h
+          </p>
+        </button>
+      </div>
+
+      {/* Dynamic Meal & Bio Timeline */}
+      {activeCycle && rhythm && (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+              <Clock className="h-4 w-4 text-amber-400" /> 기상 기준 오늘의 타임라인
+            </h3>
+            <span className="text-[11px] text-slate-400">T₀ = {formatTime(activeCycle.wakeUpAt)}</span>
+          </div>
+
+          <div className="space-y-2.5">
+            {mealSchedule.map((item) => {
+              const slotLogs = activeMeals.filter((m) => m.slot === item.slot);
+              const slotKcal = slotLogs.reduce((s, m) => s + m.calories, 0);
+              const isPast = new Date(item.recommendedAt).getTime() <= now.getTime();
+              return (
+                <div
+                  key={item.slot}
+                  className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                          slotLogs.length > 0
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : isPast
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {slotLogs.length > 0 ? (
+                          <CheckCircle2 className="h-4 w-4" />
+                        ) : (
+                          <Utensils className="h-4 w-4" />
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-xs font-bold text-slate-100">
+                          {item.label}{' '}
+                          <span className="font-normal text-slate-400">(기상 +{item.offsetHours}h)</span>
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          권장{' '}
+                          <span className="font-semibold text-amber-300">
+                            {formatTimeWithDayHint(item.recommendedAt, now.toISOString())}
+                          </span>
+                          {slotKcal > 0 && (
+                            <span className="ml-2 text-emerald-400 font-semibold">
+                              · {slotKcal} kcal 기록됨
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => onNavigateTab('meals', item.slot)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-indigo-600 transition"
+                    >
+                      <Plus className="h-3 w-3" /> 기록
+                    </button>
+                  </div>
+
+                  {item.conflictHint && (
+                    <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] text-amber-300">
+                      <Briefcase className="h-3.5 w-3.5 shrink-0" />
+                      <span>{item.conflictHint}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Caffeine & Sleep Cutoffs */}
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-2.5 flex items-center gap-2">
+                <Coffee className="h-4 w-4 text-amber-400 shrink-0" />
+                <div>
+                  <p className="text-[10px] text-slate-400">카페인 컷오프</p>
+                  <p className="text-xs font-bold text-slate-200">
+                    {formatTimeWithDayHint(rhythm.caffeineCutoffAt, now.toISOString())}
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-2.5 flex items-center gap-2">
+                <Moon className="h-4 w-4 text-purple-400 shrink-0" />
+                <div>
+                  <p className="text-[10px] text-slate-400">야식 마감 (취침 3h 전)</p>
+                  <p className="text-xs font-bold text-slate-200">
+                    {formatTimeWithDayHint(rhythm.fastingCutoffAt, now.toISOString())}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 90-Min Sleep Cycle Calculator */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+            <Moon className="h-4 w-4 text-indigo-400" /> 지금 잠든다면? (90분 수면 사이클)
+          </h3>
+          <span className="text-[11px] text-slate-400">입면 15분 포함</span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {sleepCycleOptions.map((opt) => (
+            <button
+              key={opt.cycles}
+              onClick={() => createQuickAlarm(opt.wakeAt, `수면 ${opt.hours}시간 기상 알람`)}
+              className={`rounded-xl border p-3 text-left transition active:scale-[0.98] ${
+                opt.recommended
+                  ? 'border-indigo-500/50 bg-indigo-500/15 hover:bg-indigo-500/25'
+                  : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-base font-extrabold text-white">{formatTime(opt.wakeAt)}</span>
+                {opt.recommended && (
+                  <span className="rounded-full bg-indigo-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    추천
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-400">{opt.label}</p>
+              <p className="mt-1 text-[10px] text-indigo-300 flex items-center gap-1">
+                <AlarmClock className="h-3 w-3" /> 탭하여 기상 알람 등록
+              </p>
+            </button>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+};

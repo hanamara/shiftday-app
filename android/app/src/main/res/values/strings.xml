@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ShiftDay</string>
+    <string name="title_activity_main">ShiftDay</string>
+    <string name="package_name">com.hanamara.shiftday</string>
+    <string name="custom_url_scheme">com.hanamara.shiftday</string>
+</resources>

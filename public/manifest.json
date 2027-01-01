@@ -1,0 +1,17 @@
+{
+  "name": "ShiftDay — 나만의 하루",
+  "short_name": "ShiftDay",
+  "description": "밤낮이 자주 바뀌는 나를 위한 기상 기준 개인 생활 관리 앱",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
