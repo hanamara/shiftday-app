@@ -368,7 +368,8 @@ export const SettingsStatsView: React.FC<SettingsStatsViewProps> = ({
             2. 식약처 식품영양성분 DB 키 (공공데이터포털 무료)
           </p>
           <p className="text-[11px] text-slate-400 leading-relaxed break-words">
-            <span className="text-sky-300">data.go.kr</span> → "식품영양성분DB정보" 활용신청 → Decoding 키 입력
+            <span className="text-sky-300">data.go.kr</span> → "식품영양성분DB정보" 활용신청 →{' '}
+            <strong className="text-sky-300">일반 인증키</strong> 그대로 입력 (v03·v02·전국통합DB 자동 호환)
           </p>
           <div className="flex items-center gap-1.5 w-full min-w-0">
             <input

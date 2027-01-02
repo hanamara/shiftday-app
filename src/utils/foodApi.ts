@@ -128,10 +128,90 @@ function mapOffProduct(p: Record<string, unknown>, fallbackBarcode?: string): Fo
   };
 }
 
+interface MfdsEndpointCandidate {
+  id: string;
+  label: string;
+  buildPath: (encodedKey: string, encodedQuery: string) => string;
+  host: 'apis.data.go.kr' | 'api.data.go.kr';
+}
+
+const MFDS_ENDPOINTS: MfdsEndpointCandidate[] = [
+  {
+    id: 'mfds-v03',
+    label: '식약처 DB v03',
+    host: 'apis.data.go.kr',
+    buildPath: (k, q) =>
+      `/1471000/FoodNtrCpntDbInfo03/getFoodNtrCpntDbInq03?serviceKey=${k}&type=json&numOfRows=15&pageNo=1&FOOD_NM_KR=${q}`,
+  },
+  {
+    id: 'mfds-v02',
+    label: '식약처 DB v02',
+    host: 'apis.data.go.kr',
+    buildPath: (k, q) =>
+      `/1471000/FoodNtrCpntDbInfo02/getFoodNtrCpntDbInq02?serviceKey=${k}&type=json&numOfRows=15&pageNo=1&FOOD_NM_KR=${q}`,
+  },
+  {
+    id: 'pub-food',
+    label: '전국통합 음식DB',
+    host: 'api.data.go.kr',
+    buildPath: (k, q) =>
+      `/openapi/tn_pubr_public_nutri_food_info_api?serviceKey=${k}&type=json&numOfRows=15&pageNo=1&foodNm=${q}`,
+  },
+  {
+    id: 'pub-process',
+    label: '전국통합 가공식품DB',
+    host: 'api.data.go.kr',
+    buildPath: (k, q) =>
+      `/openapi/tn_pubr_public_nutri_process_info_api?serviceKey=${k}&type=json&numOfRows=15&pageNo=1&foodNm=${q}`,
+  },
+];
+
+let preferredMfdsEndpointId: string | null = null;
+
+function mapMfdsRow(row: Record<string, unknown>, idx: number): FoodItem | null {
+  const name = String(row.FOOD_NM_KR || row.foodNm || row.DESC_KOR || '').trim();
+  if (!name) return null;
+
+  // Supports BOTH FoodNtrCpntDbInfo03/02 (AMT_NUM*) AND tn_pubr_public_nutri_* (enerc/prot/fatce/chocdf/sugar/nat)
+  const kcal = toNum(row.AMT_NUM1 ?? row.enerc ?? row.NUTR_CONT1);
+  const protein = toNum(row.AMT_NUM3 ?? row.prot ?? row.NUTR_CONT3);
+  const fat = toNum(row.AMT_NUM4 ?? row.fatce ?? row.NUTR_CONT4);
+  const carbs = toNum(row.AMT_NUM6 ?? row.chocdf ?? row.NUTR_CONT2);
+  const sugar = toNum(row.AMT_NUM7 ?? row.sugar ?? row.NUTR_CONT5);
+  const sodium = toNum(row.AMT_NUM13 ?? row.nat ?? row.NUTR_CONT6);
+  const servingRaw = String(row.SERVING_SIZE || row.nutConSrtrQua || row.Z10500 || '100g');
+  const servingNum = toNum(servingRaw) || 100;
+
+  return {
+    id: `mfds-${String(row.FOOD_CD || row.foodCd || idx)}`,
+    name,
+    brand: row.MAKER_NM
+      ? String(row.MAKER_NM)
+      : row.mfrNm
+      ? String(row.mfrNm)
+      : row.ANIMAL_PLANT
+      ? String(row.ANIMAL_PLANT)
+      : undefined,
+    category: row.FOOD_CAT1_NM
+      ? String(row.FOOD_CAT1_NM)
+      : row.typeNm
+      ? String(row.typeNm)
+      : '식약처 DB',
+    servingSize: servingNum,
+    servingUnit: servingRaw.includes('g') || servingRaw.includes('m') ? servingRaw : `${servingNum}g`,
+    calories: Math.round(kcal),
+    carbs: Math.round(carbs * 10) / 10,
+    protein: Math.round(protein * 10) / 10,
+    fat: Math.round(fat * 10) / 10,
+    sugar: sugar > 0 ? Math.round(sugar * 10) / 10 : undefined,
+    sodium: sodium > 0 ? Math.round(sodium) : undefined,
+    source: 'mfds',
+  };
+}
+
 /**
- * 공공데이터포털 — 식품의약품안전처 식품영양성분 DB API (무료 키 연동)
- * 개발 서버에서는 Vite 프록시(/api/mfds)를 통해 CORS를 우회하며,
- * 프로덕션에서는 직접 호출 또는 배포 프록시로 연결합니다.
+ * 공공데이터포털 — 식품의약품안전처 식품영양성분 DB API (무료 일반 인증키 자동 호환)
+ * 최신 v03(FoodNtrCpntDbInfo03), 구버전 v02, 전국통합 음식/가공식품 표준데이터를 자동 순회합니다.
  */
 export async function searchMfdsFoods(
   query: string,
@@ -142,70 +222,74 @@ export async function searchMfdsFoods(
   const key = serviceKey.trim();
   if (!trimmed || !key) return [];
 
-  // Handle both already-encoded and raw service keys cleanly
   const encodedKey = key.includes('%') ? key : encodeURIComponent(key);
-  const endpointPath = `/1471000/FoodNtrCpntDbInfo02/getFoodNtrCpntDbInq02?serviceKey=${encodedKey}&type=json&numOfRows=15&pageNo=1&FOOD_NM_KR=${encodeURIComponent(trimmed)}`;
+  const encodedQuery = encodeURIComponent(trimmed);
 
-  const urlsToTry = import.meta.env.DEV
-    ? [`/api/mfds${endpointPath}`, `https://apis.data.go.kr${endpointPath}`]
-    : [`https://apis.data.go.kr${endpointPath}`];
+  const orderedEndpoints = preferredMfdsEndpointId
+    ? [
+        ...MFDS_ENDPOINTS.filter((e) => e.id === preferredMfdsEndpointId),
+        ...MFDS_ENDPOINTS.filter((e) => e.id !== preferredMfdsEndpointId),
+      ]
+    : MFDS_ENDPOINTS;
 
-  let lastError: Error | null = null;
+  const errors: string[] = [];
 
-  for (const url of urlsToTry) {
-    try {
-      const res = await fetch(url, { signal });
-      if (!res.ok) throw new Error(`식약처 API HTTP ${res.status}`);
-      const json = await res.json();
+  for (const ep of orderedEndpoints) {
+    const path = ep.buildPath(encodedKey, encodedQuery);
+    const urls =
+      import.meta.env.DEV && ep.host === 'apis.data.go.kr'
+        ? [`/api/mfds${path}`, `https://${ep.host}${path}`]
+        : [`https://${ep.host}${path}`];
 
-      const bodyItems =
-        json?.body?.items ??
-        json?.response?.body?.items?.item ??
-        json?.response?.body?.items ??
-        [];
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, { signal });
+        const rawText = await res.text();
+        if (!res.ok) {
+          errors.push(`${ep.label}: HTTP ${res.status} ${rawText.slice(0, 60).trim()}`);
+          continue;
+        }
 
-      const list: Array<Record<string, unknown>> = Array.isArray(bodyItems)
-        ? bodyItems
-        : bodyItems
-        ? [bodyItems]
-        : [];
+        // Detect XML error responses returned with HTTP 200 by data.go.kr gateway
+        if (rawText.trim().startsWith('<')) {
+          const reasonMatch = rawText.match(/<returnAuthMsg>([^<]+)<\/returnAuthMsg>|<errMsg>([^<]+)<\/errMsg>/i);
+          const msg = reasonMatch ? (reasonMatch[1] || reasonMatch[2] || 'XML 오류') : 'XML 오류 응답';
+          errors.push(`${ep.label}: ${msg}`);
+          continue;
+        }
 
-      return list
-        .map((row, idx): FoodItem | null => {
-          const name = String(row.FOOD_NM_KR || row.DESC_KOR || '').trim();
-          if (!name) return null;
+        const json = JSON.parse(rawText);
+        const resultCode = String(json?.header?.resultCode ?? json?.response?.header?.resultCode ?? '00');
+        if (resultCode && resultCode !== '00' && resultCode !== '03') {
+          const resultMsg = String(json?.header?.resultMsg ?? json?.response?.header?.resultMsg ?? '오류');
+          errors.push(`${ep.label}: [${resultCode}] ${resultMsg}`);
+          continue;
+        }
 
-          // FoodNtrCpntDbInfo02 fields: AMT_NUM1(kcal), AMT_NUM3(protein), AMT_NUM4(fat), AMT_NUM6(carbs), AMT_NUM13(sodium)
-          const kcal = toNum(row.AMT_NUM1 ?? row.NUTR_CONT1);
-          const protein = toNum(row.AMT_NUM3 ?? row.NUTR_CONT3);
-          const fat = toNum(row.AMT_NUM4 ?? row.NUTR_CONT4);
-          const carbs = toNum(row.AMT_NUM6 ?? row.NUTR_CONT2);
-          const sodium = toNum(row.AMT_NUM13 ?? row.NUTR_CONT6);
-          const servingRaw = String(row.SERVING_SIZE || row.Z10500 || '100g');
-          const servingNum = toNum(servingRaw) || 100;
+        const bodyItems =
+          json?.body?.items ??
+          json?.response?.body?.items?.item ??
+          json?.response?.body?.items ??
+          [];
 
-          return {
-            id: `mfds-${String(row.FOOD_CD || idx)}`,
-            name,
-            brand: row.MAKER_NM ? String(row.MAKER_NM) : row.ANIMAL_PLANT ? String(row.ANIMAL_PLANT) : undefined,
-            category: row.FOOD_CAT1_NM ? String(row.FOOD_CAT1_NM) : '식약처 DB',
-            servingSize: servingNum,
-            servingUnit: servingRaw.includes('g') || servingRaw.includes('m') ? servingRaw : `${servingNum}g`,
-            calories: Math.round(kcal),
-            carbs: Math.round(carbs * 10) / 10,
-            protein: Math.round(protein * 10) / 10,
-            fat: Math.round(fat * 10) / 10,
-            sodium: sodium > 0 ? Math.round(sodium) : undefined,
-            source: 'mfds',
-          };
-        })
-        .filter((x): x is FoodItem => x !== null && x.calories >= 0);
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+        const list: Array<Record<string, unknown>> = Array.isArray(bodyItems)
+          ? bodyItems
+          : bodyItems
+          ? [bodyItems]
+          : [];
+
+        preferredMfdsEndpointId = ep.id;
+        return list
+          .map((row, idx) => mapMfdsRow(row, idx))
+          .filter((x): x is FoodItem => x !== null && x.calories >= 0);
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') throw err;
+        errors.push(`${ep.label}: ${err instanceof Error ? err.message : '요청 실패'}`);
+      }
     }
   }
 
-  throw lastError ?? new Error('식약처 API 조회 실패');
+  throw new Error(errors[0] || '식약처 API 조회 실패 (활용신청 후 승인 반영까지 최대 30분~1시간 소요될 수 있습니다)');
 }
 
 /**
